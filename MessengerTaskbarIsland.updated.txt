@@ -2,7 +2,7 @@
 // @id              messenger-taskbar-island
 // @name            Messenger Taskbar Island
 // @description     Messenger notifications in the Windows 11 taskbar: purple halo, hover peek, click hub with chat history.
-// @version         18.29.60
+// @version         18.29.61
 // @author          You
 // @include         explorer.exe
 // @architecture    x86-64
@@ -33,8 +33,8 @@ The gear opens quick settings: refresh, the bridge window, notification volume,
 a sound test, and the full settings panel.
 
 Opening the people list counts as seen for the sound and the island pill.
-Messages already on that list stay quiet when the pinned chat opens. A newer
-message still plays the sound and lights the pill.
+Messages already on that list stay quiet when the pinned chat opens, even if
+Messenger rewords the row. A newer message still plays the sound and lights the pill.
 
 The hub's settings view (gear button) can start, restart, or quit the bridge.
 Starting needs the path to MessengerBridge.exe. Set **Bridge Path**, or leave it
@@ -485,6 +485,18 @@ static bool SameAlertMessage(const std::wstring& a, const std::wstring& b) {
     const std::wstring kb = AlertBodyKey(b);
     if (ka.size() < 2 || kb.size() < 2) return false;
     return ka == kb;
+}
+
+// The inbox shortens, lengthens, or rewords a row when a chat opens. That is
+// still the line the people list already showed.
+static bool SameShownMessage(const std::wstring& a, const std::wstring& b) {
+    if (SameAlertMessage(a, b)) return true;
+    const std::wstring ka = AlertBodyKey(a);
+    const std::wstring kb = AlertBodyKey(b);
+    if (ka.size() < 4 || kb.size() < 4) return false;
+    const std::wstring& shorter = ka.size() < kb.size() ? ka : kb;
+    const std::wstring& longer = ka.size() < kb.size() ? kb : ka;
+    return longer.find(shorter) != std::wstring::npos;
 }
 
 static int AlertAgeMinutes(const std::wstring& time) {
@@ -1395,6 +1407,9 @@ struct AlertMemory {
 static std::map<std::wstring, AlertMemory> g_alertMemory;
 static bool g_alertsPrimed = false;
 static std::mutex g_alertMutex;
+// Snapshots caused by opening the pinned chat after the people list was shown.
+static int g_listRewriteLeft = 0;
+static DWORD g_listRewriteUntil = 0;
 static std::mutex g_noticeMutex;
 static std::set<std::wstring> g_sessionNotices;
 
@@ -1430,6 +1445,29 @@ static bool HubViewingThread(const std::wstring& thread) {
 
 static bool PeopleListOpen() {
     return g_hubOpen && g_hubView == 0;
+}
+
+static bool ListRewriteQuietLocked() {
+    if (g_listRewriteLeft <= 0) return false;
+    if ((int)(GetTickCount() - g_listRewriteUntil) >= 0) {
+        g_listRewriteLeft = 0;
+        return false;
+    }
+    return true;
+}
+
+static void BeginListRewrite() {
+    std::lock_guard<std::mutex> lock(g_alertMutex);
+    bool anySeen = false;
+    for (const auto& item : g_alertMemory) {
+        if (!item.second.listSeen) continue;
+        anySeen = true;
+        break;
+    }
+    if (!anySeen) return;
+    g_listRewriteLeft = 4;
+    g_listRewriteUntil = GetTickCount() + 12000;
+    Wh_Log(L"[MI] pinned open keeps list rows quiet");
 }
 
 static std::wstring AlertPreview(const Conversation& row) {
@@ -1601,6 +1639,8 @@ static void NoteIncomingAlerts(const MessengerStateSnapshot& s) {
             return;
         }
         const bool listOpen = PeopleListOpen();
+        const bool rewrite = !listOpen && ListRewriteQuietLocked();
+        if (rewrite) --g_listRewriteLeft;
         for (const auto& c : s.conversations) {
             if (c.thread.empty()) continue;
             std::wstring preview = AlertPreview(c);
@@ -1617,7 +1657,8 @@ static void NoteIncomingAlerts(const MessengerStateSnapshot& s) {
             const bool freshTime = seen && AlertTimeIsNewer(previous.time, c.time);
             const bool badgeGrew = seen && AlertBadgeCount(c.badge) > AlertBadgeCount(previous.badge);
             const bool becameUnread = seen && !previous.unread && c.unread;
-            const bool listSame = sameBody && (previous.listSeen || listOpen);
+            const bool acknowledged = seen && previous.listSeen;
+            const bool shown = sameBody || (seen && SameShownMessage(previous.preview, preview));
             const int badgeNow = AlertBadgeCount(c.badge);
             const int badgeCeiling = std::max(previous.seenBadge, AlertBadgeCount(previous.badge));
             AlertMemory mem;
@@ -1625,8 +1666,8 @@ static void NoteIncomingAlerts(const MessengerStateSnapshot& s) {
             mem.time = c.time;
             mem.badge = c.badge;
             mem.unread = c.unread;
-            mem.listSeen = listSame || listOpen;
-            mem.seenBadge = AlertHighWater(previous, sameBody, badgeNow);
+            mem.listSeen = acknowledged || listOpen;
+            mem.seenBadge = acknowledged ? badgeCeiling : AlertHighWater(previous, sameBody, badgeNow);
             g_alertMemory[c.thread] = mem;
             if (IsPinnedConversation(c) && mine) g_pinSessionUnread.store(false);
             if (g_powerSaver && !g_pinnedThread.empty() && !IsPinnedConversation(c)) continue;
@@ -1638,18 +1679,26 @@ static void NoteIncomingAlerts(const MessengerStateSnapshot& s) {
                 // acknowledgement. A line that just arrived still alerts.
                 if (listOpen) arrive = age >= 0 && age <= 1;
                 else arrive = (age >= 0 && age <= 1) || c.unread || badgeNow > 0;
-            } else if (sameBody && !CallEndedFamily(preview).empty()) {
-                // Bold and the badge flicker when the people list opens. A new
-                // call still alerts because its clock resets to now.
+            } else if (acknowledged && rewrite && !(shown && !CallEndedFamily(preview).empty() && freshTime)) {
+                // Opening the pinned chat rewrites rows the list already showed.
+                arrive = false;
+            } else if (acknowledged && shown && !CallEndedFamily(preview).empty()) {
                 // "The audio call ended." and "The audio call has ended" are one line.
+                // A new call still alerts because its clock resets to now.
                 arrive = freshTime;
-            } else if (listSame) {
-                // Opening the pinned chat flickers the badge and the unread
-                // flag on lines the people list already showed.
+            } else if (acknowledged && shown) {
                 arrive = freshTime || badgeNow > badgeCeiling;
+            } else if (acknowledged) {
+                // Different wording alone is the inbox redraw, not a new message.
+                arrive = freshTime || badgeNow > badgeCeiling;
+            } else if (sameBody && !CallEndedFamily(preview).empty()) {
+                // Bold and the badge flicker when the people list opens.
+                arrive = freshTime;
             } else {
                 arrive = !sameBody || freshTime || badgeGrew || becameUnread;
             }
+            if (arrive && acknowledged)
+                g_alertMemory[c.thread].seenBadge = std::max(badgeCeiling, badgeNow);
             if (!arrive) continue;
             g_alertMemory[c.thread].listSeen = true;
             cues.push_back(AlertCue{c.thread, c.sender, preview, c.time, c.badge, IsPinnedConversation(c)});
@@ -1816,14 +1865,14 @@ class MessengerWebSocketClient {
                 mem.unread = c.unread;
                 const int badgeNow = AlertBadgeCount(c.badge);
                 auto prevIt = g_alertMemory.find(historyThread);
-                const bool sameBody = prevIt != g_alertMemory.end()
-                    && !prevIt->second.preview.empty()
-                    && SameAlertMessage(prevIt->second.preview, preview);
-                if (sameBody) {
-                    mem.listSeen = prevIt->second.listSeen;
-                    mem.seenBadge = AlertHighWater(prevIt->second, true, badgeNow);
+                if (prevIt != g_alertMemory.end() && prevIt->second.listSeen) {
+                    mem.listSeen = true;
+                    mem.seenBadge = std::max(prevIt->second.seenBadge, AlertBadgeCount(prevIt->second.badge));
                 } else {
-                    mem.seenBadge = badgeNow;
+                    const bool sameBody = prevIt != g_alertMemory.end()
+                        && !prevIt->second.preview.empty()
+                        && SameAlertMessage(prevIt->second.preview, preview);
+                    mem.seenBadge = sameBody ? AlertHighWater(prevIt->second, true, badgeNow) : badgeNow;
                 }
                 g_alertMemory[historyThread] = std::move(mem);
                 break;
@@ -3981,6 +4030,7 @@ static Border MakeConversationRow(const Conversation& c, bool isSettings) {
             else SetPinnedContact(std::wstring(sender.c_str()), std::wstring(thread.c_str()));
             UpdateMessengerUI(); RefreshHubView();
         } else {
+            BeginListRewrite();
             AcknowledgeOpenedThread(std::wstring(thread.c_str()), std::wstring(sender.c_str()));
             UpdateMessengerUI();
             RequestReleaseThread();
@@ -4749,6 +4799,7 @@ static bool OpenHeadlineChat() {
         g_hubView = 0;
         return false;
     }
+    if (g_hubView == 0) BeginListRewrite();
     g_selectedThread = headline.thread;
     g_selectedSender = headline.contact.empty() ? L"Messenger" : headline.contact;
     AcknowledgeOpenedThread(g_selectedThread, g_selectedSender);
@@ -5658,7 +5709,9 @@ static void ShowHub() {
 }
 
 static void CloseHub() {
+    const bool fromList = g_hubView == 0;
     g_hubOpen = false;
+    if (fromList) BeginListRewrite();
     RestorePinnedHold();
     g_hubGrow.active = false;
     DismissHubStatusToast();
