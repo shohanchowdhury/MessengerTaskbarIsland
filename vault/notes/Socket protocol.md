@@ -15,7 +15,7 @@ The bridge pings about every 30 seconds. The mod answers `pong` within 10 second
 - `hello` on connect, then the last `state` if one exists
 - `state` when the inbox changes
 - `history` for rolling preview lines
-- `thread` for the open chat transcript
+- `thread` for the open chat transcript, including `sending` while Messenger still shows Sending
 - `response` for a command result, matched by `id`
 - `incomingCall` and `callStatus`
 

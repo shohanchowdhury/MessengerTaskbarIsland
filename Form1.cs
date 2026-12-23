@@ -748,7 +748,7 @@ public sealed class Form1 : Form
                 var thread = ReadString(row, "thread");
                 var preview = ReadString(row, "preview");
                 if (thread.Length == 0 || preview.Length == 0 || IsDraft(preview) || IsSending(preview)
-                    || IsWeakPreview(preview))
+                    || IsAttachmentPlaceholder(preview) || IsWeakPreview(preview))
                     continue;
 
                 var unread = row.TryGetProperty("unread", out var unreadProp)
@@ -822,6 +822,8 @@ public sealed class Form1 : Form
 
     private void RememberPanel(string thread, List<PanelLine> lines)
     {
+        if (!LinesSettled(lines))
+            return;
         _panelThread = thread;
         _panelLines = lines;
         var generation = ++_panelGeneration;
@@ -858,7 +860,7 @@ public sealed class Form1 : Form
             text = text["You sent".Length..].Trim().TrimStart(':').Trim();
 
         text = text.TrimEnd('…', '.', ' ');
-        if (text.Length == 0 || IsWeakPreview(text))
+        if (text.Length == 0 || IsWeakPreview(text) || IsSending(text) || IsAttachmentPlaceholder(text))
             return null;
         if (text.Equals("*image*", StringComparison.OrdinalIgnoreCase))
             return "*image*";
@@ -887,26 +889,28 @@ public sealed class Form1 : Form
         return lines.Any(line => LineHitsPreview(line.Text, needle));
     }
 
-    private async Task<(string? Json, string Raw)> ReadSettledTailAsync(CoreWebView2 core, string thread)
+    private async Task<(string? Json, string Raw, bool Sending)> ReadSettledTailAsync(CoreWebView2 core, string thread)
     {
         var needle = PreviewBody(thread);
         string? bestJson = null;
         var bestCount = 0;
         string? shortJson = null;
         var raw = "";
+        var sending = false;
         string? signature = null;
         var deadline = DateTime.UtcNow.AddMilliseconds(4000);
         while (DateTime.UtcNow < deadline)
         {
             var scraped = await CallPageAsync(core, new { type = "scrapeMessages", harvest = false });
             raw = scraped.Raw;
+            sending = ScrapeSending(scraped.Value);
             if (scraped.Value is not null
                 && scraped.Value.Value.TryGetProperty("messages", out var messages)
                 && messages.ValueKind == JsonValueKind.Array
                 && messages.GetArrayLength() > 0)
             {
                 var lines = ReadPanelLines(messages);
-                if (lines.Count > 0)
+                if (LinesSettled(lines))
                 {
                     var next = lines.Count + "\n" + lines[^1].IsMe + ":" + lines[^1].Text;
                     var stable = next == signature;
@@ -915,13 +919,14 @@ public sealed class Form1 : Form
                     {
                         bestJson = messages.GetRawText();
                         bestCount = lines.Count;
-                        break;
+                        if (stable || string.IsNullOrEmpty(needle) || LinesHitPreview(lines, needle))
+                            break;
                     }
-
-                    if (!string.IsNullOrEmpty(needle) && LinesHitPreview(lines, needle))
+                    else if (!string.IsNullOrEmpty(needle) && LinesHitPreview(lines, needle))
                     {
                         shortJson = messages.GetRawText();
-                        break;
+                        if (stable)
+                            break;
                     }
                 }
             }
@@ -930,8 +935,8 @@ public sealed class Form1 : Form
         }
 
         if (bestCount > 2)
-            return (bestJson, raw);
-        return (shortJson, raw);
+            return (bestJson, raw, sending);
+        return (shortJson, raw, sending);
     }
 
     private void NoteOutgoing(string? thread, string? text)
@@ -1013,6 +1018,7 @@ public sealed class Form1 : Form
                 return;
 
             var lines = ReadPanelLines(messages);
+            var sending = ScrapeSending(scraped.Value);
             var pending = _panelPendingText;
             var pendingFresh = pending is not null && Environment.TickCount64 - _panelPendingAt < 10000;
             if (pendingFresh && !lines.Any(line => line.IsMe && line.Text == pending))
@@ -1020,8 +1026,17 @@ public sealed class Form1 : Form
             else if (!pendingFresh || lines.Any(line => line.IsMe && line.Text == pending))
                 _panelPendingText = null;
 
-            if (SameLines(_panelLines, lines))
+            if (!LinesSettled(lines))
                 return;
+
+            if (SameLines(_panelLines, lines) && sending == _panelSending)
+                return;
+            if (SameLines(_panelLines, lines))
+            {
+                _panelSending = sending;
+                BroadcastThread();
+                return;
+            }
 
             var needle = PreviewBody(thread);
             if (lines.Count <= 2 && (string.IsNullOrEmpty(needle) || !LinesHitPreview(lines, needle)))
@@ -1033,6 +1048,7 @@ public sealed class Form1 : Form
 
             var previous = _panelLines;
             _panelLines = lines;
+            _panelSending = sending;
             BroadcastThread();
             foreach (var line in lines.Where(line => !previous.Any(old => old.IsMe == line.IsMe && old.Text == line.Text)))
                 AppendHistory(thread, line.IsMe ? "out" : "in", line.Text);
@@ -1063,7 +1079,8 @@ public sealed class Form1 : Form
                 call = line.Call,
                 callBack = line.CallBack,
                 note = line.Note.Length > 0 ? line.Note : null
-            })
+            }),
+            sending = _panelSending
         }));
     }
 
@@ -1104,7 +1121,7 @@ public sealed class Form1 : Form
         foreach (var item in messages.EnumerateArray())
         {
             var text = ReadString(item, "text");
-            if (text.Length == 0)
+            if (text.Length == 0 || IsSending(text) || IsAttachmentPlaceholder(text))
                 continue;
             var isMe = item.TryGetProperty("isMe", out var flag) && flag.ValueKind == JsonValueKind.True;
             var sender = ReadString(item, "sender");
@@ -1204,6 +1221,7 @@ public sealed class Form1 : Form
             var tail = await ReadSettledTailAsync(core, thread);
             var messagesJson = tail.Json;
             var raw = tail.Raw;
+            _panelSending = tail.Sending;
 
             if (messagesJson is null)
             {
@@ -1231,6 +1249,7 @@ public sealed class Form1 : Form
                         type = "response",
                         id,
                         status = "success",
+                        sending = _panelSending,
                         messages = parsed.RootElement.Clone()
                     }));
                 }
@@ -1337,6 +1356,7 @@ public sealed class Form1 : Form
         _panelThread = null;
         _panelLines.Clear();
         _panelPendingText = null;
+        _panelSending = false;
         ++_panelGeneration;
     }
 
@@ -1660,6 +1680,7 @@ public sealed class Form1 : Form
     private string? _panelPendingText;
     private long _panelPendingAt;
     private List<PanelLine> _panelLines = new();
+    private bool _panelSending;
 
     private static string NormThread(string? value) =>
         (value ?? "").Trim().TrimEnd('/').ToLowerInvariant();
@@ -2617,6 +2638,27 @@ public sealed class Form1 : Form
         return text.StartsWith("Sending", StringComparison.OrdinalIgnoreCase)
             || text.Equals("Sent", StringComparison.OrdinalIgnoreCase);
     }
+
+    private static bool IsAttachmentPlaceholder(string? preview)
+    {
+        if (string.IsNullOrWhiteSpace(preview))
+            return false;
+        var text = preview.Trim();
+        if (text.StartsWith("You:", StringComparison.OrdinalIgnoreCase))
+            text = text[4..].Trim();
+        if (text.StartsWith("You sent ", StringComparison.OrdinalIgnoreCase))
+            text = text["You sent ".Length..].Trim();
+        return text.Equals("an attachment", StringComparison.OrdinalIgnoreCase)
+            || text.Equals("an attachment.", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool LinesSettled(List<PanelLine> lines) =>
+        lines.Count > 0 && lines.All(line => !IsSending(line.Text) && !IsAttachmentPlaceholder(line.Text));
+
+    private static bool ScrapeSending(JsonElement? scraped) =>
+        scraped is { } value
+        && value.TryGetProperty("sending", out var flag)
+        && flag.ValueKind == JsonValueKind.True;
 
     private static string Collapse(string value) =>
         string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));

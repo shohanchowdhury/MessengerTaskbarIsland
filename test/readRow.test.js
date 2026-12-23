@@ -2218,6 +2218,32 @@ test("a title change is read immediately and a list redraw keeps the short wait"
   assert.equal(bridge.scanDelayMs("list"), 200);
 });
 
+test("scrapeMessages skips Sending and an attachment placeholders", () => {
+  const dom = new JSDOM(`
+    <div role="main">
+      <div role="log">
+        <div role="article">
+          <h5><span dir="auto">Ada</span></h5>
+          <div dir="auto">hello</div>
+        </div>
+        <div role="article">
+          <div dir="auto">Sending...</div>
+        </div>
+        <div role="article">
+          <div dir="auto">an attachment</div>
+        </div>
+        <div role="article" aria-label="You sent https://example.com at 10:31 AM">
+          <div dir="auto">https://example.com</div>
+        </div>
+      </div>
+    </div>
+  `);
+  const messages = bridge.scrapeMessages(dom.window.document, { harvest: false });
+  assert.equal(messages.some((message) => /sending|an attachment/i.test(message.text)), false);
+  assert.equal(messages.some((message) => message.text === "hello"), true);
+  assert.equal(bridge.chatIsSending(dom.window.document), true);
+});
+
 test("a lowercase inbox name stays lowercase", () => {
   assert.equal(bridge.stableInboxSender("Kemon", "kemon"), "kemon");
   assert.equal(bridge.stableInboxSender("kemon", "kemon"), "kemon");

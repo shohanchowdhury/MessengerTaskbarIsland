@@ -931,12 +931,37 @@
     return null;
   }
 
+  function isSendingStatus(value) {
+    const t = String(value || "").replace(/\s+/g, " ").trim();
+    return /^sending(\.\.\.|…)?$/i.test(t);
+  }
+
+  function isAttachmentPlaceholder(value) {
+    const t = String(value || "").replace(/\s+/g, " ").trim();
+    return /^(you:\s*)?(you sent\s+)?an attachment\.?$/i.test(t);
+  }
+
   function isNoiseLine(line) {
     const t = String(line || "").replace(/\s+/g, " ").trim();
     if (!t) return true;
     if (/^(to this|reply|forward)$/i.test(t)) return true;
     if (/^enter$/i.test(t)) return true;
+    if (isSendingStatus(t) || /^sent$/i.test(t)) return true;
+    if (isAttachmentPlaceholder(t)) return true;
     return false;
+  }
+
+  function chatIsSending(doc) {
+    let sending = false;
+    eachDocument(doc, (item) => {
+      if (sending || !item || !item.querySelectorAll) return;
+      item.querySelectorAll('[role="log"] span, [role="log"] div, [role="log"] abbr').forEach((el) => {
+        if (sending) return;
+        if (el.querySelector && el.querySelector("span, div")) return;
+        if (isSendingStatus(textOf(el))) sending = true;
+      });
+    });
+    return sending;
   }
 
   function isCallAction(value) {
@@ -1805,6 +1830,8 @@
     let callSerial = 0;
     function push(message, article) {
       if (!message || !message.text || messages.length >= 50) return;
+      if (isSendingStatus(message.text) || /^sent$/i.test(String(message.text).trim())) return;
+      if (isAttachmentPlaceholder(message.text)) return;
       if (isCallAction(message.text) || isRichCallShell(message.text)) return;
       if (message.call || isCallLog(message.text)) {
         if (article && !callArticles.has(article)) callArticles.set(article, String(++callSerial));
@@ -3602,7 +3629,11 @@
         if (data.type === "deliverySnapshot") return deliverySnapshot();
         if (data.type === "scrapeMessages") {
           const harvest = data.harvest !== false;
-          return { ok: true, messages: scrapeMessages(document, { harvest: harvest }) };
+          return {
+            ok: true,
+            messages: scrapeMessages(document, { harvest: harvest }),
+            sending: chatIsSending(document)
+          };
         }
         if (data.type === "beginReply") return beginReplyToTarget(document, data);
         if (data.type === "openReaction") return openReactionTray(document, data);
@@ -3991,6 +4022,9 @@
     findChatList: findChatList,
     parseUnreadFromTitle: parseUnreadFromTitle,
     scrapeMessages: scrapeMessages,
+    chatIsSending: chatIsSending,
+    isSendingStatus: isSendingStatus,
+    isAttachmentPlaceholder: isAttachmentPlaceholder,
     reactionChoiceMatches: reactionChoiceMatches,
     findReactLauncher: findReactLauncher,
     findReplyControl: findReplyControl,

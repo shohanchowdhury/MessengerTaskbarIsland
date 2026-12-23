@@ -10,9 +10,9 @@ Reactions come from the account set. The hub waits until that set has six, and i
 
 A send prefers the thread href. A partial name is rejected. See [[Socket protocol]].
 
-Opening a chat shows the cached transcript immediately, including the newest inbox preview. A later page read adds only the missing bubbles. A name that differs only by letter case keeps the casing on the page, so `kemon` stays `kemon`.
+Opening a chat shows the last settled transcript immediately. A later page read updates the chat only after the bubbles have real text. `Sending...` and `an attachment` stay out of the bubbles. While Messenger is still sending, `Sending…` shows above the composer.
 
-A preview bubble uses the inbox time until the page scrape fills the transcript. After send, the composer stays focused. The reply chip stays until it is cancelled.
+A name that differs only by letter case keeps the casing on the page, so `kemon` stays `kemon`. A preview bubble uses the inbox time until the page scrape fills the transcript. After send, the composer stays focused. The reply chip stays until it is cancelled.
 
 ## Related
 

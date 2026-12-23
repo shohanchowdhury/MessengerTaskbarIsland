@@ -2,7 +2,7 @@
 // @id              messenger-taskbar-island
 // @name            Messenger Taskbar Island
 // @description     Messenger notifications in the Windows 11 taskbar: purple halo, hover peek, click hub with chat history.
-// @version         18.29.64
+// @version         18.29.65
 // @author          You
 // @include         explorer.exe
 // @architecture    x86-64
@@ -917,7 +917,36 @@ static bool MessagesIncludePreview(const std::vector<Message>& msgs, const std::
 
 // A log longer than the two-bubble head is the settled transcript even when the
 // inbox preview text is not present in those bubbles. The head stays hidden.
+static bool IsPlaceholderBubble(const std::wstring& text) {
+    std::wstring t = text;
+    while (!t.empty() && (t.back() == L' ' || t.back() == L'.')) t.pop_back();
+    if (t.size() >= 4 && _wcsnicmp(t.c_str(), L"You:", 4) == 0) {
+        t = t.substr(4);
+        while (!t.empty() && t.front() == L' ') t.erase(t.begin());
+    }
+    if (_wcsnicmp(t.c_str(), L"Sending", 7) == 0) return true;
+    if (_wcsicmp(t.c_str(), L"Sent") == 0) return true;
+    if (_wcsicmp(t.c_str(), L"an attachment") == 0) return true;
+    if (t.size() > 9 && _wcsnicmp(t.c_str(), L"You sent ", 9) == 0
+        && _wcsicmp(t.c_str() + 9, L"an attachment") == 0) return true;
+    return false;
+}
+
+static bool TranscriptSettled(const std::vector<Message>& msgs) {
+    if (msgs.empty()) return false;
+    for (const auto& m : msgs)
+        if (IsPlaceholderBubble(m.text)) return false;
+    return true;
+}
+
+static void DropPlaceholderBubbles(std::vector<Message>& msgs) {
+    msgs.erase(std::remove_if(msgs.begin(), msgs.end(), [](const Message& m) {
+        return IsPlaceholderBubble(m.text);
+    }), msgs.end());
+}
+
 static bool AcceptOpenTranscript(const std::vector<Message>& msgs, const std::wstring& thread) {
+    if (!TranscriptSettled(msgs)) return false;
     if (msgs.size() > 2) return true;
     return MessagesIncludePreview(msgs, PreviewTextForThread(thread));
 }
@@ -1734,6 +1763,8 @@ struct HubResponse { std::wstring id, status, message; bool ok = false; bool val
 static std::mutex g_responseMutex;
 static HubResponse g_lastResponse;
 static bool HubSentToastActive();
+static bool g_messengerSending = false;
+static std::wstring g_messengerSendingThread;
 static void BeginHubSentToast();
 static void DismissHubStatusToast();
 static void PaintHubReplyStatus(const HubResponse& r);
@@ -1847,6 +1878,8 @@ class MessengerWebSocketClient {
             }
         }
         if (!historyThread.empty() && r.ok) {
+            g_messengerSending = JsonParser::ExtractBool(msg, "sending");
+            g_messengerSendingThread = historyThread;
             if (!r.messages.empty()
                 && AcceptOpenTranscript(r.messages, historyThread)
                 && SnapshotReplaces(historyThread, r.messages)) {
@@ -1996,8 +2029,11 @@ class MessengerWebSocketClient {
                                     std::wstring thread = Utf8ToWide(JsonParser::ExtractString(msg, "thread"));
                                     if (thread.empty()) continue;
                                     std::vector<Message> msgs = ParseMessages(msg);
+                                    g_messengerSending = JsonParser::ExtractBool(msg, "sending");
+                                    g_messengerSendingThread = thread;
                                     if (!AcceptOpenTranscript(msgs, thread) || !SnapshotReplaces(thread, msgs)) {
                                         Wh_Log(L"[MI] ignored unsettled thread snapshot (size=%u)", (unsigned)msgs.size());
+                                        UpdateHubChatUI(thread);
                                         continue;
                                     }
                                     size_t count = msgs.size();
@@ -3706,6 +3742,12 @@ static void PaintHubReplyStatus(const HubResponse& r) {
         g_hubStatus.Visibility(Visibility::Visible);
         return;
     }
+    if (g_messengerSending && !g_selectedThread.empty() && g_messengerSendingThread == g_selectedThread) {
+        g_hubStatus.Text(L"Sending…");
+        g_hubStatus.Foreground(SolidColorBrush(C(0xFF,0x9A,0x6B,0xFF)));
+        g_hubStatus.Visibility(Visibility::Visible);
+        return;
+    }
     if (r.valid && !r.ok) {
         g_hubStatus.Text(winrt::hstring(r.message));
         g_hubStatus.Foreground(SolidColorBrush(C(0xFF,0xFF,0x6B,0x6B)));
@@ -5167,12 +5209,13 @@ static void ShowKnownLine(const std::wstring& thread) {
         auto it = g_previewHistory.find(thread);
         if (it != g_previewHistory.end()) messages = it->second;
     }
+    DropPlaceholderBubbles(messages);
     std::wstring preview = PreviewTextForThread(thread);
     if ((preview.empty() || IsWeakIslandPreview(preview)) && g_guest.active && g_guest.thread == thread)
         preview = g_guest.preview;
-    if (!preview.empty() && !IsWeakIslandPreview(preview)) {
+    if (!preview.empty() && !IsWeakIslandPreview(preview) && !IsPlaceholderBubble(preview)) {
         const std::wstring body = BubbleTextFromPreview(preview, g_selectedSender);
-        if (!body.empty() && !IsWeakIslandPreview(body) && !MessagesIncludePreview(messages, body)) {
+        if (!body.empty() && !IsWeakIslandPreview(body) && !IsPlaceholderBubble(body) && !MessagesIncludePreview(messages, body)) {
             Message line;
             line.text = body;
             line.isMe = StartsWithYou(preview);
@@ -5212,7 +5255,7 @@ static void NoteInboxPreviewInChat(const MessengerStateSnapshot& s) {
             std::wstring preview = c.preview;
             if (preview.empty() || IsWeakIslandPreview(preview)) continue;
             const std::wstring body = BubbleTextFromPreview(preview, c.sender);
-            if (body.empty() || IsWeakIslandPreview(body)) continue;
+            if (body.empty() || IsWeakIslandPreview(body) || IsPlaceholderBubble(body) || IsPlaceholderBubble(preview)) continue;
             const Message& last = it->second.back();
             if (last.text == body || TextHitsNeedle(last.text, body) || TextHitsNeedle(body, last.text)) continue;
             Message line;
@@ -5235,15 +5278,15 @@ static void RenderOpenChatHistory() {
         auto it = g_history.find(g_selectedThread);
         if (it != g_history.end()) messages = it->second;
     }
-    if (messages.empty()) {
+    if (messages.empty() || !TranscriptSettled(messages)) {
         ShowKnownLine(g_selectedThread);
         return;
     }
     std::wstring preview = PreviewTextForThread(g_selectedThread);
-    if (!preview.empty() && !IsWeakIslandPreview(preview)) {
+    if (!preview.empty() && !IsWeakIslandPreview(preview) && !IsPlaceholderBubble(preview)) {
         const std::wstring body = BubbleTextFromPreview(preview, g_selectedSender);
         const Message& last = messages.back();
-        if (!body.empty() && !IsWeakIslandPreview(body)
+        if (!body.empty() && !IsWeakIslandPreview(body) && !IsPlaceholderBubble(body)
             && last.text != body && !TextHitsNeedle(last.text, body) && !TextHitsNeedle(body, last.text)) {
             Message line;
             line.text = body;
@@ -5265,6 +5308,8 @@ static void UpdateHubChatUI(const std::wstring& thread) {
         if (!updatedThread || !g_hubOpen || g_hubView != 1 || g_selectedThread != *updatedThread)
             return;
         RenderOpenChatHistory();
+        std::lock_guard<std::mutex> l(g_responseMutex);
+        PaintHubReplyStatus(g_lastResponse);
         Wh_Log(L"[MI] live chat view refreshed");
     }, &threadCopy);
 }
@@ -5690,17 +5735,18 @@ static void ShowToastPreview() {
     {
         std::lock_guard<std::mutex> l(g_historyMutex);
         auto full = g_history.find(g_toastThread);
-        if (full != g_history.end() && !full->second.empty())
+        if (full != g_history.end() && TranscriptSettled(full->second))
             msgs = full->second;
         else {
             auto it = g_previewHistory.find(g_toastThread);
             if (it != g_previewHistory.end()) msgs = it->second;
         }
     }
+    DropPlaceholderBubbles(msgs);
     if (msgs.empty()) {
         std::wstring body = OwnMessageBody(g_toastPreview);
         if (body.empty()) body = g_toastPreview;
-        if (body.empty()) return;
+        if (body.empty() || IsPlaceholderBubble(body) || IsPlaceholderBubble(g_toastPreview)) return;
         Message bubble;
         bubble.text = body;
         bubble.isMe = StartsWithYou(g_toastPreview);
@@ -5901,20 +5947,22 @@ static void ShowHoverPeek() {
     if (!thread.empty()) {
         std::lock_guard<std::mutex> l(g_historyMutex);
         auto full = g_history.find(thread);
-        if (full != g_history.end() && !full->second.empty())
+        if (full != g_history.end() && TranscriptSettled(full->second))
             msgs = full->second;
         else {
             auto it = g_previewHistory.find(thread);
             if (it != g_previewHistory.end()) msgs = it->second;
         }
     }
-    if (msgs.empty() && !headline.preview.empty() && !IsWeakIslandPreview(headline.preview)) {
+    DropPlaceholderBubbles(msgs);
+    if (msgs.empty() && !headline.preview.empty() && !IsWeakIslandPreview(headline.preview)
+        && !IsPlaceholderBubble(headline.preview)) {
         Message line;
         line.text = BubbleTextFromPreview(headline.preview, headline.contact);
         line.isMe = headline.previewIsOwn;
         line.sender = line.isMe ? L"You" : headline.contact;
         line.time = InboxTimeForThread(thread);
-        if (!line.text.empty()) msgs.push_back(line);
+        if (!line.text.empty() && !IsPlaceholderBubble(line.text)) msgs.push_back(line);
     }
     if (!msgs.empty() && msgs.back().time.empty())
         msgs.back().time = InboxTimeForThread(thread);
