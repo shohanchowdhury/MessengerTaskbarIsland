@@ -10,7 +10,7 @@ Start here. This vault is the map of the project. The code in the repo is the so
 ## Open these first
 
 - [[Architecture]] — the two processes and how they talk
-- [[Current version]] — what is in the checkout right now, including the bridge sound change
+- [[Current version]] — what is in the checkout right now
 - [[Account safety ceiling]] — the hard limit on Messenger behavior
 - [[Reload and restart]] — when to reload Windhawk and when to restart the bridge
 

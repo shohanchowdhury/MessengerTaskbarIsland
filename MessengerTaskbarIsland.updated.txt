@@ -2,7 +2,7 @@
 // @id              messenger-taskbar-island
 // @name            Messenger Taskbar Island
 // @description     Messenger notifications in the Windows 11 taskbar: purple halo, hover peek, click hub with chat history.
-// @version         18.29.63
+// @version         18.29.64
 // @author          You
 // @include         explorer.exe
 // @architecture    x86-64
@@ -36,6 +36,8 @@ MessengerBridge plays the message sound when Messenger itself plays it.
 The island still decides what to show. Opening the people list counts as seen
 for the island pill. Messages already on that list stay quiet when the pinned
 chat opens, even if Messenger rewords the row. A newer message still lights the pill.
+
+The people list shows each chat's last-message time, unread marks, mute labels, and drafts.
 
 The hub's settings view (gear button) can start, restart, or quit the bridge.
 Starting needs the path to MessengerBridge.exe. Set **Bridge Path**, or leave it
@@ -870,6 +872,14 @@ static std::wstring PreviewTextForThread(const std::wstring& thread) {
     MessengerStateSnapshot snap = g_state.Get();
     for (const auto& c : snap.conversations)
         if (c.thread == thread && !c.preview.empty()) return c.preview;
+    return L"";
+}
+
+static std::wstring InboxTimeForThread(const std::wstring& thread) {
+    if (thread.empty()) return L"";
+    MessengerStateSnapshot snap = g_state.Get();
+    for (const auto& c : snap.conversations)
+        if (c.thread == thread) return c.time;
     return L"";
 }
 
@@ -2994,6 +3004,8 @@ static std::wstring g_hubListVisual;
 static std::wstring g_hubChatVisual;
 [[clang::no_destroy]] static StackPanel g_hubSettingsPanel = nullptr;
 [[clang::no_destroy]] static Grid g_hubListView = nullptr;
+[[clang::no_destroy]] static ScrollViewer g_hubListScroll = nullptr;
+static double g_hubListOffset = 0;
 [[clang::no_destroy]] static Grid g_hubReplyView = nullptr;
 [[clang::no_destroy]] static Grid g_hubSettingsView = nullptr;
 [[clang::no_destroy]] static Border g_hubBackBtn = nullptr;
@@ -3105,6 +3117,28 @@ static void PlaceComposerCaretAtEnd() {
     int end = (int)g_hubComposer.Text().size();
     g_hubComposer.SelectionStart(end);
     g_hubComposer.SelectionLength(0);
+}
+
+static bool HasComposerDraft(const std::wstring& thread) {
+    if (thread.empty()) return false;
+    auto it = g_composerDrafts.find(thread);
+    return it != g_composerDrafts.end() && !it->second.empty();
+}
+
+static void SaveHubListOffset() {
+    if (!g_hubListScroll) return;
+    try { g_hubListOffset = g_hubListScroll.VerticalOffset(); } catch (...) {}
+}
+
+static void RestoreHubListOffset() {
+    if (!g_hubListScroll) return;
+    try { g_hubListScroll.ChangeView(nullptr, g_hubListOffset, nullptr, true); } catch (...) {}
+    if (auto queue = winrt::Windows::System::DispatcherQueue::GetForCurrentThread()) {
+        queue.TryEnqueue([]() {
+            if (!g_hubListScroll || !g_hubOpen || g_hubView != 0) return;
+            try { g_hubListScroll.ChangeView(nullptr, g_hubListOffset, nullptr, true); } catch (...) {}
+        });
+    }
 }
 
 static winrt::Windows::Foundation::Point PinPt(float x, float y) {
@@ -3446,12 +3480,15 @@ static void HubOnBack() {
     if (g_hubView == 2) {
         g_hubView = g_hubReturnView == 1 ? 1 : 0;
         if (g_hubView == 0) {
+            SaveComposerDraft();
             ClearReplyTarget();
             RequestReleaseThread();
         }
         RefreshHubView();
+        if (g_hubView == 1) QueueComposerFocus();
         return;
     }
+    SaveComposerDraft();
     ClearReplyTarget();
     RequestReleaseThread();
     g_hubView = 0;
@@ -3460,6 +3497,7 @@ static void HubOnBack() {
 
 static void HubOnSettings() {
     if (g_hubView != 2 && g_hubView != 3) g_hubReturnView = g_hubView;
+    if (g_hubView == 1) SaveComposerDraft();
     g_hubView = 2;
     RefreshHubView();
 }
@@ -3604,7 +3642,7 @@ static void DoSendFromComposer() {
         : BuildSendJson(id, g_selectedThread, text);
     g_hubComposer.Text(L"");
     if (!g_selectedThread.empty()) g_composerDrafts.erase(g_selectedThread);
-    if (quoting) ClearReplyTarget();
+    if (quoting) ShowReplyTarget();
     {
         std::lock_guard<std::mutex> l(g_responseMutex);
         g_lastResponse = HubResponse{};
@@ -3614,6 +3652,7 @@ static void DoSendFromComposer() {
         g_lastResponse.message = L"Sending…";
     }
     UpdateHubStatusUI();
+    QueueComposerFocus();
     Wh_Log(L"[MI] send id=%s thread=%s", id.c_str(), g_selectedThread.c_str());
     g_wsClient.Send(json);
 }
@@ -4034,7 +4073,11 @@ static Border MakeRow(const std::wstring& title, const std::wstring& subtitle) {
     TextBlock name; name.Text(winrt::hstring(title));
     name.FontSize(13); name.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
     name.Foreground(SolidColorBrush(C(0xFF,0xFF,0xFF,0xFF)));
+    name.TextTrimming(xaml::TextTrimming::CharacterEllipsis);
+    name.TextWrapping(xaml::TextWrapping::NoWrap);
     TextBlock prev; prev.Text(winrt::hstring(subtitle)); prev.FontSize(12); prev.Foreground(SolidColorBrush(C(0xA8,0xFF,0xFF,0xFF)));
+    prev.TextTrimming(xaml::TextTrimming::CharacterEllipsis);
+    prev.TextWrapping(xaml::TextWrapping::NoWrap);
     left.Children().Append(name); left.Children().Append(prev);
     controls::Grid::SetColumn(left, 0); g.Children().Append(left);
     row.Child(g);
@@ -4056,18 +4099,75 @@ static TextBlock MakeSectionHint(const wchar_t* text) {
 }
 
 static Border MakeConversationRow(const Conversation& c, bool isSettings) {
-    Border row = MakeRow(c.sender.empty() ? L"(unknown)" : c.sender, c.preview);
-    if (!isSettings && SessionNoticed(c.thread)) {
-        if (auto g = row.Child().try_as<Grid>()) {
-            Border dot;
-            dot.Width(8);
-            dot.Height(8);
-            dot.CornerRadius({4, 4, 4, 4});
-            dot.Background(SolidColorBrush(C(0xFF, 0x00, 0x84, 0xFF)));
-            dot.VerticalAlignment(VerticalAlignment::Center);
-            dot.Margin({10, 0, 0, 0});
-            controls::Grid::SetColumn(dot, 1);
-            g.Children().Append(dot);
+    std::wstring subtitle = c.preview;
+    const bool draft = !isSettings && HasComposerDraft(c.thread);
+    if (draft) subtitle = L"Draft: " + g_composerDrafts[c.thread];
+    Border row = MakeRow(c.sender.empty() ? L"(unknown)" : c.sender, subtitle);
+    if (auto g = row.Child().try_as<Grid>()) {
+        if (!isSettings && c.unread) {
+            if (auto left = g.Children().GetAt(0).try_as<StackPanel>()) {
+                if (left.Children().Size() > 0) {
+                    if (auto name = left.Children().GetAt(0).try_as<TextBlock>())
+                        name.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
+                }
+                if (left.Children().Size() > 1) {
+                    if (auto prev = left.Children().GetAt(1).try_as<TextBlock>())
+                        prev.Foreground(SolidColorBrush(C(0xFF, 0xFF, 0xFF, 0xFF)));
+                }
+            }
+        }
+        if (!isSettings) {
+            StackPanel right;
+            right.Spacing(3);
+            right.VerticalAlignment(VerticalAlignment::Center);
+            right.HorizontalAlignment(HorizontalAlignment::Right);
+            right.Margin({8, 0, 0, 0});
+            if (!c.time.empty()) {
+                TextBlock time;
+                time.Text(winrt::hstring(c.time));
+                time.FontSize(11);
+                time.Foreground(SolidColorBrush(c.unread ? C(0xFF, 0xFF, 0xFF, 0xFF) : C(0xA8, 0xFF, 0xFF, 0xFF)));
+                time.HorizontalAlignment(HorizontalAlignment::Right);
+                right.Children().Append(time);
+            }
+            StackPanel marks;
+            marks.Orientation(controls::Orientation::Horizontal);
+            marks.Spacing(6);
+            marks.HorizontalAlignment(HorizontalAlignment::Right);
+            if (c.muted) {
+                TextBlock mute;
+                mute.Text(L"Muted");
+                mute.FontSize(10);
+                mute.Foreground(SolidColorBrush(C(0xA8, 0xFF, 0xFF, 0xFF)));
+                marks.Children().Append(mute);
+            }
+            const int badge = AlertBadgeCount(c.badge);
+            if (badge > 0) {
+                Border pill;
+                pill.CornerRadius({8, 8, 8, 8});
+                pill.Background(SolidColorBrush(C(0xFF, 0x00, 0x84, 0xFF)));
+                pill.Padding({5, 1, 5, 1});
+                TextBlock count;
+                count.Text(winrt::hstring(std::to_wstring(badge)));
+                count.FontSize(10);
+                count.Foreground(SolidColorBrush(C(0xFF, 0xFF, 0xFF, 0xFF)));
+                pill.Child(count);
+                marks.Children().Append(pill);
+            }
+            if (SessionNoticed(c.thread)) {
+                Border dot;
+                dot.Width(8);
+                dot.Height(8);
+                dot.CornerRadius({4, 4, 4, 4});
+                dot.Background(SolidColorBrush(C(0xFF, 0x00, 0x84, 0xFF)));
+                dot.VerticalAlignment(VerticalAlignment::Center);
+                marks.Children().Append(dot);
+            }
+            if (marks.Children().Size() > 0) right.Children().Append(marks);
+            if (right.Children().Size() > 0) {
+                controls::Grid::SetColumn(right, 1);
+                g.Children().Append(right);
+            }
         }
     }
     BindHoverBackground(row, C(0x00,0xFF,0xFF,0xFF), C(0x18,0xFF,0xFF,0xFF));
@@ -4080,6 +4180,7 @@ static Border MakeConversationRow(const Conversation& c, bool isSettings) {
             else SetPinnedContact(std::wstring(sender.c_str()), std::wstring(thread.c_str()));
             UpdateMessengerUI(); RefreshHubView();
         } else {
+            SaveHubListOffset();
             BeginListRewrite();
             AcknowledgeOpenedThread(std::wstring(thread.c_str()), std::wstring(sender.c_str()));
             UpdateMessengerUI();
@@ -4091,6 +4192,7 @@ static Border MakeConversationRow(const Conversation& c, bool isSettings) {
             g_hubView = 1;
             RequestThreadHistory(g_selectedThread, true);
             RefreshHubView();
+            QueueComposerFocus();
         }
         e.Handled(true);
     });
@@ -4151,9 +4253,9 @@ static void BuildHubXaml() {
     controls::Grid::SetColumn(rightBtns, 2); headerGrid.Children().Append(rightBtns);
     headerGrid.Margin({0,0,0,8});
 
-    g_hubListView = Grid(); ScrollViewer sv; sv.VerticalScrollBarVisibility(controls::ScrollBarVisibility::Auto);
-    g_hubListPanel = StackPanel(); g_hubListPanel.Spacing(4); sv.Content(g_hubListPanel);
-    g_hubListView.Children().Append(sv);
+    g_hubListView = Grid(); g_hubListScroll = ScrollViewer(); g_hubListScroll.VerticalScrollBarVisibility(controls::ScrollBarVisibility::Auto);
+    g_hubListPanel = StackPanel(); g_hubListPanel.Spacing(4); g_hubListScroll.Content(g_hubListPanel);
+    g_hubListView.Children().Append(g_hubListScroll);
 
     g_hubReplyView = Grid(); g_hubReplyView.Visibility(Visibility::Collapsed);
     RowDefinition replyRowSender; replyRowSender.Height({1.0, xaml::GridUnitType::Auto});
@@ -4850,7 +4952,10 @@ static bool OpenHeadlineChat() {
         g_hubView = 0;
         return false;
     }
-    if (g_hubView == 0) BeginListRewrite();
+    if (g_hubView == 0) {
+        SaveHubListOffset();
+        BeginListRewrite();
+    }
     g_selectedThread = headline.thread;
     g_selectedSender = headline.contact.empty() ? L"Messenger" : headline.contact;
     AcknowledgeOpenedThread(g_selectedThread, g_selectedSender);
@@ -4877,6 +4982,7 @@ static void OpenHubFromPeekClick() {
     if (!OpenHeadlineChat() && g_hubView == 1) g_hubView = 0;
     if (g_hubView == 1 && !g_selectedThread.empty()) RequestThreadHistory(g_selectedThread, true);
     RefreshHubView();
+    if (g_hubView == 1) QueueComposerFocus();
     int tx = 0, ty = 0, tw = 0, th = 0;
     bool taskbarAtTop = false;
     if (!HubTargetRect(tx, ty, tw, th, &taskbarAtTop)) {
@@ -5071,6 +5177,7 @@ static void ShowKnownLine(const std::wstring& thread) {
             line.text = body;
             line.isMe = StartsWithYou(preview);
             line.sender = line.isMe ? L"You" : g_selectedSender;
+            line.time = InboxTimeForThread(thread);
             messages.push_back(line);
         }
     }
@@ -5142,6 +5249,7 @@ static void RenderOpenChatHistory() {
             line.text = body;
             line.isMe = StartsWithYou(preview);
             line.sender = line.isMe ? L"You" : g_selectedSender;
+            line.time = InboxTimeForThread(g_selectedThread);
             messages.push_back(std::move(line));
         }
     }
@@ -5193,10 +5301,24 @@ static void RefreshHubView() {
                 visual.push_back(L'\n');
                 visual.append(c.preview);
                 visual.push_back(L'\n');
+                visual.append(c.time);
+                visual.push_back(L'\n');
+                visual.append(c.badge);
+                visual.push_back(c.unread ? L'u' : L'-');
+                visual.push_back(c.muted ? L'm' : L'-');
+                visual.push_back(L'\n');
+                if (HasComposerDraft(c.thread)) {
+                    visual.append(L"Draft:");
+                    visual.append(g_composerDrafts[c.thread]);
+                    visual.push_back(L'\n');
+                }
                 if (SessionNoticed(c.thread)) visual.append(L"*\n");
             }
-            if (g_hubListPanel && visual == g_hubListVisual && g_hubListPanel.Children().Size() > 0)
+            if (g_hubListPanel && visual == g_hubListVisual && g_hubListPanel.Children().Size() > 0) {
+                RestoreHubListOffset();
                 return;
+            }
+            SaveHubListOffset();
             g_hubListVisual = std::move(visual);
             g_hubListPanel.Children().Clear();
             if (rows.empty()) {
@@ -5206,6 +5328,7 @@ static void RefreshHubView() {
             } else {
                 for (const auto& c : rows) g_hubListPanel.Children().Append(MakeConversationRow(c, false));
             }
+            RestoreHubListOffset();
         } else if (g_hubView == 1) {
             g_hubTitle.Text(winrt::hstring(g_selectedSender.empty() ? L"Reply" : g_selectedSender));
             if (g_hubPinBtn) {
@@ -5582,8 +5705,11 @@ static void ShowToastPreview() {
         bubble.text = body;
         bubble.isMe = StartsWithYou(g_toastPreview);
         bubble.sender = g_toastSender;
+        bubble.time = InboxTimeForThread(g_toastThread);
         msgs.push_back(bubble);
     }
+    if (!msgs.empty() && msgs.back().time.empty())
+        msgs.back().time = InboxTimeForThread(g_toastThread);
     if (!EnsureHoverWindow()) return;
     size_t start = msgs.size() > 5 ? msgs.size() - 5 : 0;
     g_hoverPeekList.Children().Clear();
@@ -5787,8 +5913,11 @@ static void ShowHoverPeek() {
         line.text = BubbleTextFromPreview(headline.preview, headline.contact);
         line.isMe = headline.previewIsOwn;
         line.sender = line.isMe ? L"You" : headline.contact;
+        line.time = InboxTimeForThread(thread);
         if (!line.text.empty()) msgs.push_back(line);
     }
+    if (!msgs.empty() && msgs.back().time.empty())
+        msgs.back().time = InboxTimeForThread(thread);
     if (msgs.empty()) { HideHoverPeek(); return; }
     if (!EnsureHoverWindow()) return;
     size_t start = msgs.size() > 5 ? msgs.size() - 5 : 0;
@@ -5812,11 +5941,14 @@ static void ShowHub() {
     PositionHub(); RefreshHubView();
     ShowWindow(g_hubWnd, SW_SHOWNOACTIVATE);
     SetTimer(g_hubWnd, kHubTimerId, 250, nullptr);
+    if (g_hubView == 1) QueueComposerFocus();
     Wh_Log(L"[MI] hub shown view=%d", g_hubView);
 }
 
 static void CloseHub() {
     const bool fromList = g_hubView == 0;
+    SaveComposerDraft();
+    g_draftThread.clear();
     g_hubOpen = false;
     if (fromList) BeginListRewrite();
     RestorePinnedHold();
@@ -5973,7 +6105,7 @@ void Wh_ModUninit() {
             if (g_hubWnd && IsWindow(g_hubWnd)) { DestroyWindow(g_hubWnd); g_hubWnd = nullptr; g_hubXamlChild = nullptr; }
             if (g_hubXamlSource) { try { g_hubXamlSource.Content(nullptr); g_hubXamlSource.Close(); } catch (...) {} g_hubXamlSource = nullptr; }
             g_hubRoot = nullptr; g_hubListPanel = nullptr; g_hubSettingsPanel = nullptr;
-            g_hubListView = nullptr; g_hubReplyView = nullptr; g_hubSettingsView = nullptr;
+            g_hubListView = nullptr; g_hubListScroll = nullptr; g_hubReplyView = nullptr; g_hubSettingsView = nullptr;
             g_hubTitle = nullptr; g_hubBackBtn = nullptr; g_hubPinBtn = nullptr;
             g_hubRefetchBtn = nullptr; g_hubOpenBridgeBtn = nullptr;
             g_hubVoiceBtn = nullptr; g_hubVideoBtn = nullptr;

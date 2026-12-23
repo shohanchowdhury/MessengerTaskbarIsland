@@ -12,6 +12,8 @@ A send prefers the thread href. A partial name is rejected. See [[Socket protoco
 
 Opening a chat shows the cached transcript immediately, including the newest inbox preview. A later page read adds only the missing bubbles. A name that differs only by letter case keeps the casing on the page, so `kemon` stays `kemon`.
 
+A preview bubble uses the inbox time until the page scrape fills the transcript. After send, the composer stays focused. The reply chip stays until it is cancelled.
+
 ## Related
 
 - [[Bridge map]]
