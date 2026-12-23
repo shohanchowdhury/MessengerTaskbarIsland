@@ -1,0 +1,20 @@
+---
+tags:
+  - moc
+---
+
+# Alerts map
+
+A real new incoming message may play [[Notification sound]] and light the island. Clock changes, blank previews, and inbox redraws must not.
+
+- [[People list seen]] — seeing the people list acknowledges the rows on it
+- [[Call ended wording]] — two spellings of the same call-ended line
+- [[Halo and dots]] — purple halo, guest flash, and the blue dot
+- [[Pinned chat]] — the island headline stays on the pin
+- [[Notification sound]]
+
+## Related
+
+- [[Home]]
+- [[Inbox state]]
+- [[Current version]]

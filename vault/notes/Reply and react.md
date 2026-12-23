@@ -1,0 +1,19 @@
+---
+status: current
+---
+
+# Reply and react
+
+Reply and react stay in the hub. Select a bubble. The chip says "Reply:".
+
+Reactions come from the account set. The hub waits until that set has six, and it shows a reaction on a bubble only after a conversation snapshot includes the reaction Messenger applied. There is no optimistic paint.
+
+A send prefers the thread href. A partial name is rejected. See [[Socket protocol]].
+
+Opening a chat must not flash a stale two-line cached head, and it must not stick on "Loading conversation...".
+
+## Related
+
+- [[Bridge map]]
+- [[Windhawk mod]]
+- [[Account safety ceiling]]

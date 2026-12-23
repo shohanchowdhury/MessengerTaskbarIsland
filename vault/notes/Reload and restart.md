@@ -1,0 +1,17 @@
+---
+status: current
+---
+
+# Reload and restart
+
+- Mod change: bump `// @version` in `MessengerTaskbarIsland.updated.txt`, paste the whole file into Windhawk, and reload the mod. The bridge stays running.
+- Bridge change: `dotnet build -c Release`, stop `MessengerBridge.exe`, start the Release exe. Windhawk does not need a reload unless the mod also changed.
+- A bridge restart writes a new token. The mod refreshes the token when a command is rejected.
+
+Current mod version: [[Current version]].
+
+## Related
+
+- [[MessengerBridge]]
+- [[Windhawk mod]]
+- [[Home]]
