@@ -2,7 +2,7 @@
 // @id              messenger-taskbar-island
 // @name            Messenger Taskbar Island
 // @description     Messenger notifications in the Windows 11 taskbar: purple halo, hover peek, click hub with chat history.
-// @version         18.29.61
+// @version         18.29.62
 // @author          You
 // @include         explorer.exe
 // @architecture    x86-64
@@ -32,9 +32,10 @@ available while a call is up.
 The gear opens quick settings: refresh, the bridge window, notification volume,
 a sound test, and the full settings panel.
 
-Opening the people list counts as seen for the sound and the island pill.
-Messages already on that list stay quiet when the pinned chat opens, even if
-Messenger rewords the row. A newer message still plays the sound and lights the pill.
+MessengerBridge plays the message sound when Messenger itself plays it.
+The island still decides what to show. Opening the people list counts as seen
+for the island pill. Messages already on that list stay quiet when the pinned
+chat opens, even if Messenger rewords the row. A newer message still lights the pill.
 
 The hub's settings view (gear button) can start, restart, or quit the bridge.
 Starting needs the path to MessengerBridge.exe. Set **Bridge Path**, or leave it
@@ -137,6 +138,7 @@ static std::wstring g_bridgePathSetting;
 
 static void SendFocusThread();
 static void SendPowerMode();
+static void SendAlertVolume();
 static void RestorePinnedHold();
 static void RefreshPowerSaverLabel();
 static bool g_powerSaver = false;
@@ -964,6 +966,7 @@ static void ConversationPreviewFromHistory(Conversation& c) {
 }
 
 static void UpdateMessengerUI();
+static void RequestMessengerPaint();
 static void RefreshHubView();
 static void RefreshOpenInbox();
 static bool IsRichAttachmentText(const std::wstring& text);
@@ -975,8 +978,7 @@ static void PublishLiveInboxPreview(const std::wstring& thread, const std::vecto
     if (preview.empty() || IsWeakIslandPreview(preview) || IsRichAttachmentText(preview)) return;
     if (last.isMe && !StartsWithYou(preview)) preview = L"You: " + preview;
     if (!g_state.SetLivePreview(thread, preview, last.isMe)) return;
-    UpdateMessengerUI();
-    RefreshOpenInbox();
+    RequestMessengerPaint();
 }
 
 static void PreferOpenThreadPreview(Conversation& c) {
@@ -1480,10 +1482,6 @@ static std::wstring AlertPreview(const Conversation& row) {
 static void SendPlayAlert();
 static void PlayAlertSound();
 
-static void PlayIncomingMessageAlert() {
-    PlayAlertSound();
-}
-
 static bool IsPinnedConversation(const Conversation& c) {
     if (g_pinnedContact.empty() && g_pinnedThread.empty()) return false;
     if (!g_pinnedThread.empty() && c.thread == g_pinnedThread) return true;
@@ -1540,7 +1538,7 @@ static void ArmGuestFlash(const std::wstring& thread, const std::wstring& contac
             EnsureGuestTimerWindow();
             if (g_guestTimerWnd && IsWindow(g_guestTimerWnd))
                 SetTimer(g_guestTimerWnd, kGuestTimerId, 200, nullptr);
-            UpdateMessengerUI();
+            RequestMessengerPaint();
             delete owned;
         }, note, &invoked)) {
         if (!invoked) delete note;
@@ -1706,7 +1704,6 @@ static void NoteIncomingAlerts(const MessengerStateSnapshot& s) {
     }
     for (const auto& cue : cues) {
         Wh_Log(L"[MI] alert %s time=%s badge=%s", cue.sender.c_str(), cue.time.c_str(), cue.badge.c_str());
-        PlayIncomingMessageAlert();
         RememberSessionNotice(cue.thread);
         if (cue.pinned) {
             g_pinSessionUnread.store(true);
@@ -1952,6 +1949,7 @@ class MessengerWebSocketClient {
                     GetBridgeToken(true);
                     SendFocusThread();
                     SendPowerMode();
+                    SendAlertVolume();
                     RestorePinnedHold();
                     std::string pending;
                     char buf[8192]; DWORD xfer = 0; WINHTTP_WEB_SOCKET_BUFFER_TYPE bt;
@@ -1968,13 +1966,7 @@ class MessengerWebSocketClient {
                                     Wh_Log(L"[MI] state unread=%d convs=%u", s.unread, (unsigned)s.conversations.size());
                                     if (g_state.Update(s)) {
                                         NoteIncomingAlerts(g_state.Get());
-                                        UpdateMessengerUI();
-                                        HWND hwnd = g_taskbarWnd.load();
-                                        if (hwnd && IsWindow(hwnd)) {
-                                            RunFromWindowThread(hwnd, [](void*) {
-                                                if (g_hubOpen && g_hubView == 0) RefreshHubView();
-                                            }, nullptr);
-                                        }
+                                        RequestMessengerPaint();
                                     }
                                 } else if (type == "response") {
                                     HandleResponse(msg);
@@ -1986,7 +1978,7 @@ class MessengerWebSocketClient {
                                         g_previewHistory[thread] = msgs;
                                     }
                                     PublishLiveInboxPreview(thread, msgs);
-                                    UpdateMessengerUI();
+                                    RequestMessengerPaint();
                                 } else if (type == "thread") {
                                     std::wstring thread = Utf8ToWide(JsonParser::ExtractString(msg, "thread"));
                                     if (thread.empty()) continue;
@@ -2088,8 +2080,8 @@ static void SendPlayAlert() {
     g_wsClient.Send("{\"type\":\"playAlert\"," + TokenField() + ",\"volume\":" + std::to_string(g_alertVolume) + "}");
 }
 
-// The bridge mutes Messenger's own chime once messenger-alert.wav exists.
-// Play that file here so a new message still makes a sound.
+// Incoming messages are played by MessengerBridge. This plays the saved wav
+// for the sound test, and asks the bridge if that file is missing.
 static void PlayAlertSound() {
     if (g_alertVolume <= 0) return;
     wchar_t root[MAX_PATH];
@@ -2128,6 +2120,10 @@ static void SendPowerMode() {
     g_wsClient.Send("{\"type\":\"powerSaver\"," + TokenField() + ",\"on\":" + (g_powerSaver ? "true" : "false") + "}");
 }
 
+static void SendAlertVolume() {
+    g_wsClient.Send("{\"type\":\"alertVolume\"," + TokenField() + ",\"volume\":" + std::to_string(g_alertVolume) + "}");
+}
+
 static void SendMarkThreadRead(const std::wstring& thread, bool leave) {
     if (thread.empty()) return;
     g_state.ClearUnreadForThread(thread);
@@ -2152,6 +2148,7 @@ struct IslandInstance {
     FrameworkElement injectionParent = nullptr;
     FrameworkElement placementWatchParent = nullptr;
     FrameworkElement::LayoutUpdated_revoker placementLayoutRevoker;
+    std::wstring paintKey;
 };
 static std::mutex g_islandsMutex;
 static std::vector<IslandInstance> g_islands;
@@ -2557,6 +2554,14 @@ static void ApplyUiToInstance(IslandInstance& inst, const MessengerStateSnapshot
         const bool grayHalo = connected && !guestHalo && !sessionHalo && !pinUnread && !previewIsOwn && !headline.muted && !headline.unread && !headline.preview.empty();
         bool haloOn = guestHalo || unreadHalo || sessionHalo || grayHalo;
         bool visible = g_settings.enabled && (g_settings.showWhenEmpty || haloOn || !connected);
+        std::wstring body = headline.previewIsOwn ? OwnMessageBody(headline.preview) : headline.preview;
+        if (IsWeakIslandPreview(body)) body.clear();
+        std::wstring paintKey = headline.contact + L"\n" + body + L"\n"
+            + (connected ? L"1" : L"0") + (visible ? L"1" : L"0") + (guestHalo ? L"1" : L"0")
+            + (unreadHalo ? L"1" : L"0") + (sessionHalo ? L"1" : L"0") + (grayHalo ? L"1" : L"0")
+            + (headline.previewIsOwn ? L"1" : L"0");
+        if (inst.paintKey == paintKey) return;
+        inst.paintKey = paintKey;
 
         SetIslandGlow(inst, haloOn, grayHalo, guestHalo || sessionHalo);
         inst.messengerGrid.BorderBrush(SolidColorBrush(
@@ -2592,8 +2597,6 @@ static void ApplyUiToInstance(IslandInstance& inst, const MessengerStateSnapshot
                 inst.senderText.Text(L"Disconnected");
                 inst.previewText.Text(L"");
             } else {
-                std::wstring body = headline.previewIsOwn ? OwnMessageBody(headline.preview) : headline.preview;
-                if (IsWeakIslandPreview(body)) body.clear();
                 inst.senderText.Text(winrt::hstring(headline.contact));
                 if (body.empty()) {
                     inst.previewText.Text(L"");
@@ -2620,6 +2623,50 @@ static void ApplyUiOnTaskbarThread(void* param) {
     if (!p) return;
     if (auto* inst = IslandForHwnd(p->taskbarHwnd); inst)
         ApplyUiToInstance(*inst, p->snap);
+}
+
+static std::atomic<bool> g_paintDirty{false};
+static std::atomic<bool> g_paintRun{false};
+static HANDLE g_paintEvent = nullptr;
+static std::thread g_paintThread;
+
+static void RequestMessengerPaint() {
+    g_paintDirty = true;
+    if (g_paintEvent) SetEvent(g_paintEvent);
+    else UpdateMessengerUI();
+}
+
+static void MessengerPaintLoop() {
+    while (g_paintRun.load() && !g_unloading.load()) {
+        WaitForSingleObject(g_paintEvent, 250);
+        if (!g_paintRun.load() || g_unloading.load()) break;
+        if (!g_paintDirty.exchange(false)) continue;
+        Sleep(16);
+        g_paintDirty = false;
+        UpdateMessengerUI();
+        HWND hwnd = g_taskbarWnd.load();
+        if (hwnd && IsWindow(hwnd)) {
+            RunFromWindowThread(hwnd, [](void*) {
+                if (g_hubOpen && g_hubView == 0) RefreshHubView();
+            }, nullptr);
+        }
+    }
+}
+
+static void StartMessengerPaint() {
+    if (g_paintRun.exchange(true)) return;
+    g_paintEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    g_paintThread = std::thread(MessengerPaintLoop);
+}
+
+static void StopMessengerPaint() {
+    g_paintRun = false;
+    if (g_paintEvent) SetEvent(g_paintEvent);
+    if (g_paintThread.joinable()) g_paintThread.join();
+    if (g_paintEvent) {
+        CloseHandle(g_paintEvent);
+        g_paintEvent = nullptr;
+    }
 }
 
 static void UpdateMessengerUI() {
@@ -4200,6 +4247,7 @@ static void BuildHubXaml() {
         g_hubVolumeSlider.Margin({6,0,6,4});
         g_hubVolumeSlider.ValueChanged([](winrt::Windows::Foundation::IInspectable const&, winrt::Windows::UI::Xaml::Controls::Primitives::RangeBaseValueChangedEventArgs const& e) {
             SaveAlertVolume((int)std::lround(e.NewValue()));
+            SendAlertVolume();
         });
         g_hubQuickPanel.Children().Append(g_hubVolumeSlider);
     }
@@ -5832,6 +5880,7 @@ void Wh_ModAfterInit() {
     ApplyAllIslandPlacements();
     if (g_injectRetryThread.joinable()) g_injectRetryThread.join();
     g_injectRetryThread = std::thread(InjectRetryLoop);
+    StartMessengerPaint();
     g_wsClient.Start();
 }
 
@@ -5841,6 +5890,7 @@ void Wh_ModUninit() {
     g_injectRetryStop = true;
     if (g_injectRetryThread.joinable()) g_injectRetryThread.join();
     if (g_bridgeCtlThread.joinable()) g_bridgeCtlThread.join();
+    StopMessengerPaint();
     g_wsClient.Stop();
     std::vector<HWND> trays;
     FindAllProcessTaskbarWnds(trays);

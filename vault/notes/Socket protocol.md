@@ -23,7 +23,9 @@ The bridge pings about every 30 seconds. The mod answers `pong` within 10 second
 
 - `getState`, `send`, `getThreadHistory`, `holdThread`, `releaseThread`
 - `focusThread`, `powerSaver`, `markThreadRead`
-- `playAlert`, `show`, `openBridge`, `hide`
+- `playAlert`, `alertVolume`, `show`, `openBridge`, `hide`
+
+The page tells the bridge `messengerAlert` when Messenger tries to play its message sound. The bridge plays the wav and does not forward that message to the mod. `state` is sent before `history`.
 - `startVoiceCall`, `startVideoCall`, `acceptCall`, `declineCall`, `endCall`
 
 `send` needs an `id`. A partial contact name is rejected. Prefer `conversations[].thread`.

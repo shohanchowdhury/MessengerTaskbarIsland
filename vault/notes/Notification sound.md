@@ -1,19 +1,21 @@
 ---
 status: current
+version: 18.29.62
 ---
 
 # Notification sound
 
 The sound is Messenger's own short message ding, saved as `messenger-alert.wav` under `%LOCALAPPDATA%\MessengerBridge`. It is not the Windows default notification sound.
 
-Sound plays for a real new incoming message. It does not replay for a clock tick, a blank preview, or an inbox redraw. The volume slider controls it. Volume 0 is silent. The sound test in quick settings plays the saved wav through MCI at that volume.
+[[MessengerBridge]] plays that wav when Messenger itself tries to play the message sound. A muted chat with the bell icon already stays silent in Messenger, so that play does not happen. The bridge plays one wav for that moment, including chats that are not pinned. Volume 0 is silent. The volume slider tells the bridge the level.
 
-The mod plays the file with `mciSendStringW`. Do not redeclare that function. `mciapi.h` already declares it. The mod links `winmm`.
+The island does not play a second sound for the same message. The sound test in quick settings still plays the saved wav through MCI. The mod plays that test with `mciSendStringW`. Do not redeclare that function. `mciapi.h` already declares it. The mod links `winmm`.
 
-See [[People list seen]] and [[Call ended wording]] for the cases that must stay quiet.
+The island still decides what to show. See [[People list seen]], [[Call ended wording]], and [[Pinned chat]].
 
 ## Related
 
 - [[Alerts map]]
+- [[MessengerBridge]]
 - [[Windhawk mod]]
 - [[Reload and restart]]

@@ -1,0 +1,11 @@
+{
+  "name": "messengerbridge-tests",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "test": "node --test test/readRow.test.js"
+  },
+  "devDependencies": {
+    "jsdom": "^25.0.1"
+  }
+}
