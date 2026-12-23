@@ -913,18 +913,15 @@ public sealed class Form1 : Form
                     signature = next;
                     if (lines.Count > 2)
                     {
-                        if (lines.Count >= bestCount)
-                        {
-                            bestJson = messages.GetRawText();
-                            bestCount = lines.Count;
-                        }
-
-                        if (stable)
-                            break;
+                        bestJson = messages.GetRawText();
+                        bestCount = lines.Count;
+                        break;
                     }
-                    else if (!string.IsNullOrEmpty(needle) && LinesHitPreview(lines, needle))
+
+                    if (!string.IsNullOrEmpty(needle) && LinesHitPreview(lines, needle))
                     {
                         shortJson = messages.GetRawText();
+                        break;
                     }
                 }
             }
@@ -1187,9 +1184,11 @@ public sealed class Form1 : Form
 
             if (!_loginMode)
             {
+                var alreadyLaidOut = Visible && WindowState == FormWindowState.Normal && Width >= 1100;
                 EnsureComposerLayout();
                 showed = true;
-                await Task.Delay(400, _shutdown.Token);
+                if (!alreadyLaidOut)
+                    await Task.Delay(400, _shutdown.Token);
             }
 
             var openError = await OpenHeldChatAsync(
@@ -1565,6 +1564,11 @@ public sealed class Form1 : Form
             var json = ReadWebMessage(e);
             if (TryHandleAlertMessage(json))
                 return;
+            if (IsThreadChanged(json))
+            {
+                _ = PublishPanelSnapshotAsync();
+                return;
+            }
             if (!TryAcceptPageMessage(json, out var outbound))
                 return;
 
@@ -4368,6 +4372,23 @@ public sealed class Form1 : Form
 
         outbound = json;
         return true;
+    }
+
+    private static bool IsThreadChanged(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json) || json.Length > 200)
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.TryGetProperty("type", out var type)
+                && type.ValueKind == JsonValueKind.String
+                && type.GetString() == "threadChanged";
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static bool IsStateMessage(string json)

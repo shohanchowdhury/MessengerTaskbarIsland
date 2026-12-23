@@ -146,7 +146,8 @@
     if (!next) return prev;
     const left = prev.toLowerCase();
     const right = next.toLowerCase();
-    if (left === right || right.startsWith(left + " ") || left.startsWith(right + " ")) return prev;
+    if (left === right) return next;
+    if (right.startsWith(left + " ") || left.startsWith(right + " ")) return prev;
     return next;
   }
 
@@ -3027,6 +3028,9 @@
       scanTimer: 0,
       listObserver: null,
       watchedList: null,
+      watchedLog: null,
+      logObserver: null,
+      logTimer: 0,
       titleWatching: false,
       bodyWatching: false,
       known: new Map(),
@@ -3323,12 +3327,28 @@
       });
     }
 
+    function watchOpenLog() {
+      const log = document.querySelector('[role="log"]');
+      if (!log || log === state.watchedLog) return;
+      if (state.logObserver) state.logObserver.disconnect();
+      state.watchedLog = log;
+      state.logObserver = new MutationObserver(() => {
+        window.clearTimeout(state.logTimer);
+        state.logTimer = window.setTimeout(() => {
+          state.logTimer = 0;
+          post({ type: "threadChanged" });
+        }, 80);
+      });
+      state.logObserver.observe(log, { childList: true, subtree: true, characterData: true });
+    }
+
     function scan() {
       try {
         if (state.powerSaver && String(state.focusThread || "").trim())
           return scanPinnedOnly();
         watchTitle();
         watchBody();
+        watchOpenLog();
         noteIncomingCall();
         noteActiveCall();
         const list = findChatList(document);

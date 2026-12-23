@@ -2217,3 +2217,19 @@ test("a title change is read immediately and a list redraw keeps the short wait"
   assert.equal(bridge.scanDelayMs("title"), 0);
   assert.equal(bridge.scanDelayMs("list"), 200);
 });
+
+test("a lowercase inbox name stays lowercase", () => {
+  assert.equal(bridge.stableInboxSender("Kemon", "kemon"), "kemon");
+  assert.equal(bridge.stableInboxSender("kemon", "kemon"), "kemon");
+  assert.equal(bridge.stableInboxSender("kemon", "kemon acho"), "kemon");
+});
+
+test("readRow keeps the visible lowercase sender", () => {
+  const row = rowFrom(`
+    <a href="/t/7/">
+      <span dir="auto">kemon</span>
+      <span dir="auto">acho</span>
+    </a>
+  `);
+  assert.equal(bridge.readRow(row).sender, "kemon");
+});

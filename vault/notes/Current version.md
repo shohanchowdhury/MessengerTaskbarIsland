@@ -1,15 +1,15 @@
 ---
 status: unconfirmed
-version: 18.29.62
+version: 18.29.63
 ---
 
 # Current version
 
 The checkout's Windhawk file says:
 
-`// @version         18.29.62`
+`// @version         18.29.63`
 
-That version lets [[MessengerBridge]] play the message sound, and it paints the island once from the latest snapshot. See [[Notification sound]]. The mod is loaded only after the whole file is pasted into Windhawk and the mod is reloaded.
+That version opens a chat from the cached transcript and adds the newest inbox preview immediately. See [[Reply and react]]. The mod is loaded only after the whole file is pasted into Windhawk and the mod is reloaded.
 
 The bridge changed too. Rebuild it, stop `MessengerBridge.exe`, and start the Release exe. See [[Reload and restart]].
 

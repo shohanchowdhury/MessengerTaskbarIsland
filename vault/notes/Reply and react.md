@@ -10,7 +10,7 @@ Reactions come from the account set. The hub waits until that set has six, and i
 
 A send prefers the thread href. A partial name is rejected. See [[Socket protocol]].
 
-Opening a chat must not flash a stale two-line cached head, and it must not stick on "Loading conversation...".
+Opening a chat shows the cached transcript immediately, including the newest inbox preview. A later page read adds only the missing bubbles. A name that differs only by letter case keeps the casing on the page, so `kemon` stays `kemon`.
 
 ## Related
 

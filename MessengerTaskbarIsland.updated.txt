@@ -2,7 +2,7 @@
 // @id              messenger-taskbar-island
 // @name            Messenger Taskbar Island
 // @description     Messenger notifications in the Windows 11 taskbar: purple halo, hover peek, click hub with chat history.
-// @version         18.29.62
+// @version         18.29.63
 // @author          You
 // @include         explorer.exe
 // @architecture    x86-64
@@ -753,7 +753,8 @@ struct MessengerState {
         for (auto& c : s.conversations) {
             for (const auto& old : snapshot.conversations) {
                 if (old.thread != c.thread) continue;
-                if (!old.sender.empty() && NamesAreVariants(old.sender, c.sender))
+                if (!old.sender.empty() && NamesAreVariants(old.sender, c.sender)
+                    && _wcsicmp(old.sender.c_str(), c.sender.c_str()) != 0)
                     c.sender = old.sender;
                 if (!old.previewBeforeLive.empty()
                     && (c.preview == old.previewBeforeLive || c.preview == old.preview
@@ -1384,6 +1385,7 @@ static void HideHoverPeek();
 static bool CursorOverHoverWnd();
 static bool GetElementScreenRect(FrameworkElement const& element, RECT& result, HWND taskbarHwnd = nullptr);
 static void RequestThreadHistory(const std::wstring& thread, bool hold = false);
+static void NoteInboxPreviewInChat(const MessengerStateSnapshot& s);
 static void RequestHoldThread(const std::wstring& thread);
 static void RequestReleaseThread();
 static bool g_hubOpen = false;
@@ -1966,6 +1968,7 @@ class MessengerWebSocketClient {
                                     Wh_Log(L"[MI] state unread=%d convs=%u", s.unread, (unsigned)s.conversations.size());
                                     if (g_state.Update(s)) {
                                         NoteIncomingAlerts(g_state.Get());
+                                        NoteInboxPreviewInChat(g_state.Get());
                                         RequestMessengerPaint();
                                     }
                                 } else if (type == "response") {
@@ -3707,8 +3710,8 @@ static void RequestThreadHistory(const std::wstring& thread, bool hold) {
     }
     if (hold) g_heldThread = thread;
     Wh_Log(L"[MI] requesting history id=%s thread=%s hold=%d", id.c_str(), thread.c_str(), hold ? 1 : 0);
-    if (hold) SendMarkThreadRead(thread, false);
     g_wsClient.Send(BuildGetThreadHistory(id, thread, hold));
+    if (hold) SendMarkThreadRead(thread, false);
 }
 
 static void RequestHoldThread(const std::wstring& thread) {
@@ -4993,6 +4996,12 @@ static void RestoreChatOffset(double offset) {
     }
 }
 
+static std::vector<Message> g_hubChatShown;
+
+static bool SameChatLine(const Message& a, const Message& b) {
+    return a.isMe == b.isMe && a.text == b.text && a.sender == b.sender;
+}
+
 static void ReplaceOpenChatMessages(const std::vector<Message>& messages) {
     if (!g_hubChatList || messages.empty()) return;
     const std::wstring visual = OpenChatVisual(messages);
@@ -5001,15 +5010,31 @@ static void ReplaceOpenChatMessages(const std::vector<Message>& messages) {
     if (g_chatFollowThread != g_selectedThread) {
         g_chatFollowThread = g_selectedThread;
         g_hubStickChatBottom = true;
+        g_hubChatShown.clear();
     }
     double keep = -1.0;
     if (!g_hubStickChatBottom && g_hubChatScrollViewer) {
         try { keep = g_hubChatScrollViewer.VerticalOffset(); } catch (...) {}
     }
+    const bool canAppend = !g_hubChatShown.empty()
+        && messages.size() > g_hubChatShown.size()
+        && g_hubChatList.Children().Size() == g_hubChatShown.size();
+    bool prefix = canAppend;
+    if (prefix) {
+        for (size_t i = 0; i < g_hubChatShown.size(); ++i) {
+            if (!SameChatLine(g_hubChatShown[i], messages[i])) { prefix = false; break; }
+        }
+    }
     g_hubChatVisual = visual;
-    g_hubChatList.Children().Clear();
-    for (size_t i = 0; i < messages.size(); ++i)
-        g_hubChatList.Children().Append(MakeChatBubble(messages[i], static_cast<int>(i), true));
+    if (prefix) {
+        for (size_t i = g_hubChatShown.size(); i < messages.size(); ++i)
+            g_hubChatList.Children().Append(MakeChatBubble(messages[i], static_cast<int>(i), true));
+    } else {
+        g_hubChatList.Children().Clear();
+        for (size_t i = 0; i < messages.size(); ++i)
+            g_hubChatList.Children().Append(MakeChatBubble(messages[i], static_cast<int>(i), true));
+    }
+    g_hubChatShown = messages;
     if (g_hubStickChatBottom) ScheduleScrollChatToBottom();
     else RestoreChatOffset(keep);
 }
@@ -5069,22 +5094,56 @@ static void ShowChatLoading() {
     g_hubChatList.Children().Append(tb);
 }
 
+static void NoteInboxPreviewInChat(const MessengerStateSnapshot& s) {
+    std::wstring openThread;
+    {
+        std::lock_guard<std::mutex> l(g_historyMutex);
+        for (const auto& c : s.conversations) {
+            if (c.thread.empty()) continue;
+            auto it = g_history.find(c.thread);
+            if (it == g_history.end() || it->second.empty()) continue;
+            std::wstring preview = c.preview;
+            if (preview.empty() || IsWeakIslandPreview(preview)) continue;
+            const std::wstring body = BubbleTextFromPreview(preview, c.sender);
+            if (body.empty() || IsWeakIslandPreview(body)) continue;
+            const Message& last = it->second.back();
+            if (last.text == body || TextHitsNeedle(last.text, body) || TextHitsNeedle(body, last.text)) continue;
+            Message line;
+            line.text = body;
+            line.isMe = StartsWithYou(preview) || _wcsicmp(c.lastFrom.c_str(), L"me") == 0;
+            line.sender = line.isMe ? L"You" : c.sender;
+            line.time = c.time;
+            it->second.push_back(std::move(line));
+            if (c.thread == g_selectedThread) openThread = c.thread;
+        }
+    }
+    if (!openThread.empty()) UpdateHubChatUI(openThread);
+}
+
 static void RenderOpenChatHistory() {
     if (!g_hubChatList) return;
-    if (!TranscriptReady(g_selectedThread)) {
-        ShowKnownLine(g_selectedThread);
-        return;
-    }
     std::vector<Message> messages;
     {
         std::lock_guard<std::mutex> l(g_historyMutex);
         auto it = g_history.find(g_selectedThread);
         if (it != g_history.end()) messages = it->second;
     }
-
     if (messages.empty()) {
-        ShowChatLoading();
+        ShowKnownLine(g_selectedThread);
         return;
+    }
+    std::wstring preview = PreviewTextForThread(g_selectedThread);
+    if (!preview.empty() && !IsWeakIslandPreview(preview)) {
+        const std::wstring body = BubbleTextFromPreview(preview, g_selectedSender);
+        const Message& last = messages.back();
+        if (!body.empty() && !IsWeakIslandPreview(body)
+            && last.text != body && !TextHitsNeedle(last.text, body) && !TextHitsNeedle(body, last.text)) {
+            Message line;
+            line.text = body;
+            line.isMe = StartsWithYou(preview);
+            line.sender = line.isMe ? L"You" : g_selectedSender;
+            messages.push_back(std::move(line));
+        }
     }
     ReplaceOpenChatMessages(messages);
 }
