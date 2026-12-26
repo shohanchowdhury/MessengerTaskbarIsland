@@ -2,7 +2,7 @@
 // @id              messenger-taskbar-island
 // @name            Messenger Taskbar Island
 // @description     Messenger notifications in the Windows 11 taskbar: purple halo, hover peek, click hub with chat history.
-// @version         18.29.68
+// @version         18.29.69
 // @author          You
 // @include         explorer.exe
 // @architecture    x86-64
@@ -37,7 +37,7 @@ The island still decides what to show. Opening the people list counts as seen
 for the island pill. Messages already on that list stay quiet when the pinned
 chat opens, even if Messenger rewords the row. A newer message still lights the pill.
 
-The people list shows each chat's last-message time, unread marks, mute labels, and drafts. The pinned chat stays first, and the other chats follow last-message time.
+The people list shows each chat's last-message time, unread marks, mute labels, and drafts. The pinned chat stays first, and the other chats follow last-message time. Unread names stay white and bold. Read names are gray.
 
 Each monitor keeps its own island side and nudge. The saved placement follows the monitor itself, so a restart does not swap the two taskbars.
 
@@ -4294,13 +4294,15 @@ static Border MakeConversationRow(const Conversation& c, bool isSettings) {
     if (draft) subtitle = L"Draft: " + g_composerDrafts[c.thread];
     Border row = MakeRow(c.sender.empty() ? L"(unknown)" : c.sender, subtitle);
     if (auto g = row.Child().try_as<Grid>()) {
-        if (!isSettings && c.unread) {
+        if (!isSettings) {
             if (auto left = g.Children().GetAt(0).try_as<StackPanel>()) {
                 if (left.Children().Size() > 0) {
-                    if (auto name = left.Children().GetAt(0).try_as<TextBlock>())
-                        name.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
+                    if (auto name = left.Children().GetAt(0).try_as<TextBlock>()) {
+                        if (c.unread) name.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
+                        else name.Foreground(SolidColorBrush(C(0xC8, 0xB4, 0xB4, 0xBA)));
+                    }
                 }
-                if (left.Children().Size() > 1) {
+                if (c.unread && left.Children().Size() > 1) {
                     if (auto prev = left.Children().GetAt(1).try_as<TextBlock>())
                         prev.Foreground(SolidColorBrush(C(0xFF, 0xFF, 0xFF, 0xFF)));
                 }
