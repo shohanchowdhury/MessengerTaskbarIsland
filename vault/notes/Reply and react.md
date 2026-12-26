@@ -12,7 +12,7 @@ A send prefers the thread href. A partial name is rejected. See [[Socket protoco
 
 Opening a chat shows the last settled transcript immediately. A later page read updates the chat only after the bubbles have real text. `Sending...` and `an attachment` stay out of the bubbles. While Messenger is still sending, `Sending…` shows above the composer.
 
-A name that differs only by letter case keeps the casing on the page, so `kemon` stays `kemon`. A preview bubble uses the inbox time until the page scrape fills the transcript. After send, the composer stays focused. The reply chip stays until it is cancelled.
+A name that differs only by letter case keeps the casing on the page, so `kemon` stays `kemon`. A preview bubble uses the inbox time until the page scrape fills the transcript. After send, the composer stays focused. One Enter sends that reply, then the reply chip clears. Cancel still clears it before send.
 
 ## Related
 

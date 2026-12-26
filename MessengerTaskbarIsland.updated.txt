@@ -2,7 +2,7 @@
 // @id              messenger-taskbar-island
 // @name            Messenger Taskbar Island
 // @description     Messenger notifications in the Windows 11 taskbar: purple halo, hover peek, click hub with chat history.
-// @version         18.29.66
+// @version         18.29.67
 // @author          You
 // @include         explorer.exe
 // @architecture    x86-64
@@ -40,6 +40,8 @@ chat opens, even if Messenger rewords the row. A newer message still lights the 
 The people list shows each chat's last-message time, unread marks, mute labels, and drafts. The pinned chat stays first, and the other chats follow last-message time.
 
 Each monitor keeps its own island side and nudge. The saved placement follows the monitor itself, so a restart does not swap the two taskbars.
+
+Select a bubble to reply. One Enter sends that reply, then the reply chip clears.
 
 The hub's settings view (gear button) can start, restart, or quit the bridge.
 Starting needs the path to MessengerBridge.exe. Set **Bridge Path**, or leave it
@@ -3821,7 +3823,7 @@ static void DoSendFromComposer() {
         : BuildSendJson(id, g_selectedThread, text);
     g_hubComposer.Text(L"");
     if (!g_selectedThread.empty()) g_composerDrafts.erase(g_selectedThread);
-    if (quoting) ShowReplyTarget();
+    if (quoting) ClearReplyTarget();
     {
         std::lock_guard<std::mutex> l(g_responseMutex);
         g_lastResponse = HubResponse{};
