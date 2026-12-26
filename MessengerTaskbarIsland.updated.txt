@@ -2,7 +2,7 @@
 // @id              messenger-taskbar-island
 // @name            Messenger Taskbar Island
 // @description     Messenger notifications in the Windows 11 taskbar: purple halo, hover peek, click hub with chat history.
-// @version         18.29.65
+// @version         18.29.66
 // @author          You
 // @include         explorer.exe
 // @architecture    x86-64
@@ -37,7 +37,9 @@ The island still decides what to show. Opening the people list counts as seen
 for the island pill. Messages already on that list stay quiet when the pinned
 chat opens, even if Messenger rewords the row. A newer message still lights the pill.
 
-The people list shows each chat's last-message time, unread marks, mute labels, and drafts.
+The people list shows each chat's last-message time, unread marks, mute labels, and drafts. The pinned chat stays first, and the other chats follow last-message time.
+
+Each monitor keeps its own island side and nudge. The saved placement follows the monitor itself, so a restart does not swap the two taskbars.
 
 The hub's settings view (gear button) can start, restart, or quit the bridge.
 Starting needs the path to MessengerBridge.exe. Set **Bridge Path**, or leave it
@@ -145,6 +147,8 @@ static void RestorePinnedHold();
 static void RefreshPowerSaverLabel();
 static bool g_powerSaver = false;
 static void LoadIslandPlacements();
+static void SaveIslandPlacements();
+static void RememberCurrentMonitorPlacementKeys();
 static int g_alertVolume = 100;
 
 static void LoadAlertVolume() {
@@ -522,6 +526,91 @@ static int AlertAgeMinutes(const std::wstring& time) {
     if (u == L'd') return n * 1440;
     if (u == L'w') return n * 10080;
     return -1;
+}
+
+static int WeekdayIndex(const std::wstring& name) {
+    static const wchar_t* days[] = {
+        L"sunday", L"monday", L"tuesday", L"wednesday", L"thursday", L"friday", L"saturday"
+    };
+    for (int i = 0; i < 7; ++i)
+        if (name == days[i]) return i;
+    return -1;
+}
+
+static int ClockMinutes(const std::wstring& text) {
+    int hour = 0, minute = 0;
+    size_t p = 0;
+    if (p >= text.size() || text[p] < L'0' || text[p] > L'9') return -1;
+    while (p < text.size() && text[p] >= L'0' && text[p] <= L'9') hour = hour * 10 + (text[p++] - L'0');
+    if (p >= text.size() || text[p] != L':') return -1;
+    ++p;
+    if (p >= text.size() || text[p] < L'0' || text[p] > L'9') return -1;
+    while (p < text.size() && text[p] >= L'0' && text[p] <= L'9') minute = minute * 10 + (text[p++] - L'0');
+    while (p < text.size() && (text[p] == L' ' || text[p] == L'\t')) ++p;
+    const bool pm = p < text.size() && (text[p] == L'p' || text[p] == L'P');
+    const bool am = p < text.size() && (text[p] == L'a' || text[p] == L'A');
+    if (hour > 23 || minute > 59) return -1;
+    if (am || pm) {
+        if (hour < 1 || hour > 12) return -1;
+        if (pm && hour < 12) hour += 12;
+        if (am && hour == 12) hour = 0;
+    }
+    return hour * 60 + minute;
+}
+
+static int InboxAgeMinutes(const std::wstring& time) {
+    const int relative = AlertAgeMinutes(time);
+    if (relative >= 0) return relative;
+    std::wstring s = LowerCopy(time);
+    size_t i = 0;
+    while (i < s.size() && (s[i] == L' ' || s[i] == L'\t')) ++i;
+    if (i) s.erase(0, i);
+    while (!s.empty() && (s.back() == L' ' || s.back() == L'\t')) s.pop_back();
+    if (s.empty()) return 1 << 30;
+    if (s == L"yesterday") return 24 * 60;
+    if (s.size() >= 2 && s.back() == L's') {
+        bool digits = true;
+        for (size_t n = 0; n + 1 < s.size(); ++n) {
+            if (s[n] < L'0' || s[n] > L'9') { digits = false; break; }
+        }
+        if (digits) return 0;
+    }
+    const size_t ago = s.find(L" ago");
+    if (ago != std::wstring::npos && ago > 0) {
+        size_t p = 0;
+        int n = 0;
+        if (s[0] >= L'0' && s[0] <= L'9') {
+            while (p < s.size() && s[p] >= L'0' && s[p] <= L'9') n = n * 10 + (s[p++] - L'0');
+            while (p < s.size() && s[p] == L' ') ++p;
+            if (s.compare(p, 3, L"min") == 0 || s.compare(p, 6, L"second") == 0) return s.compare(p, 6, L"second") == 0 ? 0 : n;
+            if (s.compare(p, 4, L"hour") == 0) return n * 60;
+            if (s.compare(p, 3, L"day") == 0) return n * 1440;
+            if (s.compare(p, 4, L"week") == 0) return n * 10080;
+        }
+    }
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    const int nowMin = now.wHour * 60 + now.wMinute;
+    const size_t space = s.find(L' ');
+    if (space != std::wstring::npos) {
+        const int day = WeekdayIndex(s.substr(0, space));
+        if (day >= 0) {
+            int delta = (static_cast<int>(now.wDayOfWeek) - day + 7) % 7;
+            if (delta == 0) delta = 7;
+            int clock = ClockMinutes(s.substr(space + 1));
+            if (clock < 0) clock = 0;
+            int age = delta * 24 * 60 + (nowMin - clock);
+            if (age < 0) age += 24 * 60;
+            return age;
+        }
+    }
+    const int clock = ClockMinutes(s);
+    if (clock >= 0) {
+        int age = nowMin - clock;
+        if (age < 0) age += 24 * 60;
+        return age;
+    }
+    return 1 << 30;
 }
 
 // A fresh "now" / "1m" after an older stamp is a new arrival even when the
@@ -1530,6 +1619,15 @@ static bool IsPinnedConversation(const Conversation& c) {
     return _wcsicmp(c.sender.c_str(), g_pinnedContact.c_str()) == 0 || SenderNamesMatch(c.sender, g_pinnedContact);
 }
 
+static void SortHubRows(std::vector<Conversation>& rows) {
+    std::stable_sort(rows.begin(), rows.end(), [](const Conversation& a, const Conversation& b) {
+        const bool pinA = IsPinnedConversation(a);
+        const bool pinB = IsPinnedConversation(b);
+        if (pinA != pinB) return pinA;
+        return InboxAgeMinutes(a.time) < InboxAgeMinutes(b.time);
+    });
+}
+
 struct IncomingToastNote { std::wstring thread, sender, preview; };
 static void PresentIncomingToast(const std::wstring& thread, const std::wstring& sender, const std::wstring& preview);
 
@@ -2269,16 +2367,34 @@ static std::wstring MonitorDeviceForTray(HWND hwnd) {
     return mi.szDevice;
 }
 
+static std::wstring MonitorPlacementKeyForTray(HWND hwnd) {
+    std::wstring gdi = MonitorDeviceForTray(hwnd);
+    if (gdi.empty()) return L"";
+    DISPLAY_DEVICEW monitor{};
+    monitor.cb = sizeof(monitor);
+    if (EnumDisplayDevicesW(gdi.c_str(), 0, &monitor, EDD_GET_DEVICE_INTERFACE_NAME)
+        && monitor.DeviceID[0])
+        return monitor.DeviceID;
+    return gdi;
+}
+
 static int ClampIslandNudge(int nudge) {
     return std::max(0, std::min(nudge, kIslandNudgeMaxDip));
 }
 
 static MonitorIslandPlacement PlacementForTray(HWND hwnd) {
-    std::wstring dev = MonitorDeviceForTray(hwnd);
-    if (dev.empty()) return {};
+    std::wstring key = MonitorPlacementKeyForTray(hwnd);
+    std::wstring gdi = MonitorDeviceForTray(hwnd);
+    if (key.empty() && gdi.empty()) return {};
     std::lock_guard<std::mutex> l(g_placementMutex);
-    auto it = g_placementByMonitor.find(dev);
-    if (it != g_placementByMonitor.end()) return it->second;
+    if (!key.empty()) {
+        auto it = g_placementByMonitor.find(key);
+        if (it != g_placementByMonitor.end()) return it->second;
+    }
+    if (!gdi.empty()) {
+        auto it = g_placementByMonitor.find(gdi);
+        if (it != g_placementByMonitor.end()) return it->second;
+    }
     return {};
 }
 
@@ -2315,6 +2431,30 @@ static void LoadIslandPlacements() {
     g_placementByMonitor = std::move(loaded);
 }
 
+static void RememberCurrentMonitorPlacementKeys() {
+    std::vector<HWND> trays;
+    FindAllProcessTaskbarWnds(trays);
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> l(g_placementMutex);
+        for (HWND tray : trays) {
+            std::wstring key = MonitorPlacementKeyForTray(tray);
+            std::wstring gdi = MonitorDeviceForTray(tray);
+            if (key.empty() || gdi.empty() || key == gdi) continue;
+            if (g_placementByMonitor.count(key)) {
+                if (g_placementByMonitor.erase(gdi)) changed = true;
+                continue;
+            }
+            auto old = g_placementByMonitor.find(gdi);
+            if (old == g_placementByMonitor.end()) continue;
+            g_placementByMonitor[key] = old->second;
+            g_placementByMonitor.erase(old);
+            changed = true;
+        }
+    }
+    if (changed) SaveIslandPlacements();
+}
+
 static void SaveIslandPlacements() {
     std::wstring serialized;
     {
@@ -2333,20 +2473,22 @@ static void SaveIslandPlacements() {
 }
 
 static void SetPlacementForTray(HWND hwnd, IslandSide side, int nudgeDip) {
-    std::wstring dev = MonitorDeviceForTray(hwnd);
-    if (dev.empty()) return;
+    std::wstring key = MonitorPlacementKeyForTray(hwnd);
+    std::wstring gdi = MonitorDeviceForTray(hwnd);
+    if (key.empty()) return;
     MonitorIslandPlacement p;
     p.side = side;
     p.nudgeDip = ClampIslandNudge(nudgeDip);
     {
         std::lock_guard<std::mutex> l(g_placementMutex);
-        g_placementByMonitor[dev] = p;
+        g_placementByMonitor[key] = p;
+        if (!gdi.empty() && gdi != key) g_placementByMonitor.erase(gdi);
     }
     SaveIslandPlacements();
 }
 
 static void NudgePlacementForTray(HWND hwnd, int screenDelta) {
-    std::wstring dev = MonitorDeviceForTray(hwnd);
+    std::wstring dev = MonitorPlacementKeyForTray(hwnd);
     if (dev.empty() || screenDelta == 0) return;
     MonitorIslandPlacement p = PlacementForTray(hwnd);
     int delta = screenDelta * kIslandNudgeStepDip;
@@ -2945,6 +3087,7 @@ static bool InjectAllIslandGrids() {
     HWND primary = FindCurrentProcessTaskbarWnd();
     if (primary) g_taskbarWnd = primary;
     else g_taskbarWnd = trays[0];
+    RememberCurrentMonitorPlacementKeys();
 
     bool anyOk = false;
     int injected = 0;
@@ -5338,6 +5481,7 @@ static void RefreshHubView() {
             HideHoverPeek();
             g_hubTitle.Text(g_pinnedContact.empty() ? winrt::hstring(L"Messenger") : winrt::hstring(L"Messenger - " + g_pinnedContact));
             auto rows = g_state.HubList();
+            SortHubRows(rows);
             std::wstring visual;
             for (const auto& c : rows) {
                 visual.append(c.thread);
@@ -6116,6 +6260,7 @@ void Wh_ModAfterInit() {
     g_injectRetryStop = false;
     g_taskbarWnd = FindCurrentProcessTaskbarWnd();
     EnsureIslandInjected();
+    RememberCurrentMonitorPlacementKeys();
     ApplyAllIslandPlacements();
     if (g_injectRetryThread.joinable()) g_injectRetryThread.join();
     g_injectRetryThread = std::thread(InjectRetryLoop);

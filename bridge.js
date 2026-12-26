@@ -237,7 +237,7 @@
           next = Object.assign({}, row, { sender: sender, preview: preview });
       }
       stabilized.push(next);
-      if (stabilized.length >= 5) break;
+      if (stabilized.length >= 16) break;
     }
 
     if (stabilized.length === 0) {
@@ -289,7 +289,7 @@
         rest.push(row);
         placed.add(key);
       }
-      list = top.concat(rest).slice(0, 5);
+      list = top.concat(rest).slice(0, 16);
     }
 
     if (!prev.length) return { list: list, post: "settle" };
@@ -3221,7 +3221,7 @@
         if (!key || seen.has(key)) continue;
         seen.add(key);
         listed.push(state.known.get(key) || item);
-        if (listed.length >= 5) break;
+        if (listed.length >= 16) break;
       }
       return listed;
     }
@@ -3382,7 +3382,7 @@
         watchList(list);
         const visible = collectVisible(list);
         rememberRows(visible);
-        const parsed = visible.slice(0, 5);
+        const parsed = visible.slice(0, 16);
         const listed = withFocusRow(listConversations(parsed), visible);
         const conversations = listed.map((item) => ({
           sender: item.sender,

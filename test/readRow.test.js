@@ -2244,6 +2244,26 @@ test("scrapeMessages skips Sending and an attachment placeholders", () => {
   assert.equal(bridge.chatIsSending(dom.window.document), true);
 });
 
+test("settleInbox keeps more than five visible chats", () => {
+  const memory = {};
+  const rows = [];
+  for (let i = 1; i <= 8; i++) {
+    rows.push({
+      sender: "Chat " + i,
+      preview: "hello " + i,
+      thread: "/t/" + i + "/",
+      time: i + "m",
+      badge: "",
+      unread: false,
+      muted: false,
+      lastFrom: "them"
+    });
+  }
+  const settled = bridge.settleInbox([], rows, memory, true);
+  assert.equal(settled.list.length, 8);
+  assert.equal(settled.list[7].thread, "/t/8/");
+});
+
 test("a lowercase inbox name stays lowercase", () => {
   assert.equal(bridge.stableInboxSender("Kemon", "kemon"), "kemon");
   assert.equal(bridge.stableInboxSender("kemon", "kemon"), "kemon");
