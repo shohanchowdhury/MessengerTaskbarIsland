@@ -2,7 +2,7 @@
 // @id              messenger-taskbar-island
 // @name            Messenger Taskbar Island
 // @description     Messenger notifications in the Windows 11 taskbar: purple halo, hover peek, click hub with chat history.
-// @version         18.29.67
+// @version         18.29.68
 // @author          You
 // @include         explorer.exe
 // @architecture    x86-64
@@ -42,6 +42,8 @@ The people list shows each chat's last-message time, unread marks, mute labels, 
 Each monitor keeps its own island side and nudge. The saved placement follows the monitor itself, so a restart does not swap the two taskbars.
 
 Select a bubble to reply. One Enter sends that reply, then the reply chip clears.
+
+A new message can light the island from the inbox row. The bridge plays Messenger's short ding, including a Web Audio ding.
 
 The hub's settings view (gear button) can start, restart, or quit the bridge.
 Starting needs the path to MessengerBridge.exe. Set **Bridge Path**, or leave it
@@ -615,14 +617,15 @@ static int InboxAgeMinutes(const std::wstring& time) {
     return 1 << 30;
 }
 
-// A fresh "now" / "1m" after an older stamp is a new arrival even when the
-// inbox still says "sent a photo". Aging from 1m to 2m is the same message.
+// A fresh stamp after an older one is a new arrival even when the inbox
+// still says "sent a photo". Aging from 1m to 2m is the same message.
+// Clock times, Yesterday, and weekdays use the same age rank as the people list.
 static bool AlertTimeIsNewer(const std::wstring& previous, const std::wstring& incoming) {
-    const int now = AlertAgeMinutes(incoming);
-    if (now < 0 || now > 1) return false;
     if (previous.empty()) return false;
-    const int before = AlertAgeMinutes(previous);
-    if (before < 0) return true;
+    const int now = InboxAgeMinutes(incoming);
+    if (now > 1) return false;
+    const int before = InboxAgeMinutes(previous);
+    if (before > 1) return true;
     return now < before;
 }
 
@@ -1813,11 +1816,11 @@ static void NoteIncomingAlerts(const MessengerStateSnapshot& s) {
             if (filledIn || mine || c.muted || HubViewingThread(c.thread)) continue;
             bool arrive = false;
             if (!seen) {
-                const int age = AlertAgeMinutes(c.time);
+                const int age = InboxAgeMinutes(c.time);
                 // An older unread row revealed by the people list is the
                 // acknowledgement. A line that just arrived still alerts.
-                if (listOpen) arrive = age >= 0 && age <= 1;
-                else arrive = (age >= 0 && age <= 1) || c.unread || badgeNow > 0;
+                if (listOpen) arrive = age <= 1;
+                else arrive = age <= 1 || c.unread || badgeNow > 0;
             } else if (acknowledged && rewrite && !(shown && !CallEndedFamily(preview).empty() && freshTime)) {
                 // Opening the pinned chat rewrites rows the list already showed.
                 arrive = false;

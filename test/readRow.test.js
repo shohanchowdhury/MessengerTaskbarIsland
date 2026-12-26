@@ -2203,6 +2203,14 @@ test("a short Messenger ding is announced once", () => {
   assert.equal(bridge.shouldAnnounceAlert(ding, ding.src, 1.2, 1000, 1900), true);
 });
 
+test("a short Web Audio ding is announced once", () => {
+  assert.equal(bridge.shouldAnnounceWebAlert(1.2, 0, 1000), true);
+  assert.equal(bridge.shouldAnnounceWebAlert(1.2, 1000, 1400), false);
+  assert.equal(bridge.shouldAnnounceWebAlert(1.2, 1000, 1900), true);
+  assert.equal(bridge.shouldAnnounceWebAlert(8, 0, 1000), false);
+  assert.equal(bridge.shouldAnnounceWebAlert(NaN, 0, 1000), false);
+});
+
 test("a voice clip or a long sound is not announced as a message alert", () => {
   const dom = new JSDOM(`
     <div role="log"><div role="article"><audio id="clip" src="blob:https://www.messenger.com/clip"></audio></div></div>

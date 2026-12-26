@@ -3012,6 +3012,14 @@
     return true;
   }
 
+  function shouldAnnounceWebAlert(duration, lastAt, now) {
+    if (!Number.isFinite(duration) || duration <= 0 || duration > 4) return false;
+    const previous = Number(lastAt) || 0;
+    const at = Number(now) || 0;
+    if (previous && at - previous < 800) return false;
+    return true;
+  }
+
   function scanDelayMs(kind) {
     return kind === "title" ? 0 : 200;
   }
@@ -3887,6 +3895,7 @@
         if (!src || !mightBeAlert(el, src)) return;
         seen.add(el);
         state.alertEl = el;
+        el.addEventListener("play", () => noteMessengerAlert(el));
         if (state.muteAlerts) {
           try { el.muted = true; } catch (err) { /* element already gone */ }
           return;
@@ -3949,6 +3958,24 @@
             noteMessengerAlert(this);
           }
           return origPlay.apply(this, arguments);
+        };
+      }
+
+      const sourceProto = window.AudioBufferSourceNode && window.AudioBufferSourceNode.prototype;
+      if (sourceProto && typeof sourceProto.start === "function" && !window.__mbWebAudioHook) {
+        window.__mbWebAudioHook = true;
+        const origStart = sourceProto.start;
+        sourceProto.start = function start() {
+          const buffer = this && this.buffer;
+          const duration = buffer && buffer.duration;
+          const now = Date.now();
+          if (shouldAnnounceWebAlert(duration, state.lastMessengerAlert, now)) {
+            state.lastMessengerAlert = now;
+            post({ type: "messengerAlert" });
+          }
+          if (state.muteAlerts && Number.isFinite(duration) && duration > 0 && duration <= 4)
+            return;
+          return origStart.apply(this, arguments);
         };
       }
     }
@@ -4040,6 +4067,7 @@
     startHeaderCall: startHeaderCall,
     mightBeAlert: mightBeAlert,
     shouldAnnounceAlert: shouldAnnounceAlert,
+    shouldAnnounceWebAlert: shouldAnnounceWebAlert,
     scanDelayMs: scanDelayMs,
     notificationSoundUrl: notificationSoundUrl,
     markThreadRead: markThreadReadForTest,

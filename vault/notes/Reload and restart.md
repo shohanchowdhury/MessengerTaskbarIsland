@@ -8,7 +8,7 @@ status: current
 - Bridge change: `dotnet build -c Release`, stop `MessengerBridge.exe`, start the Release exe. Windhawk does not need a reload unless the mod also changed.
 - A bridge restart writes a new token. The mod refreshes the token when a command is rejected.
 
-[[Current version]] `18.29.67` is a mod change. Paste and reload the mod. If the running bridge is still older than 18.29.66, rebuild and restart MessengerBridge too.
+[[Current version]] `18.29.68` changes both the mod and the bridge. Paste and reload the mod, then rebuild and restart MessengerBridge.
 
 ## Related
 

@@ -9,7 +9,7 @@ Opening the people list shows previous messages. Leaving those chats closed is s
 
 A message that actually arrives after that still lights the pill once.
 
-Opening the pinned chat can reword an inbox row. The mod treats that reworded row as the same line the list already showed. A newer clock or a higher unread badge is what counts as a new message.
+Opening the pinned chat can reword an inbox row. The mod treats that reworded row as the same line the list already showed. A newer last-message time, including a clock time, Yesterday, or a weekday, or a higher unread badge, is what counts as a new message.
 
 [[Notification sound]] follows Messenger's own play. Seeing the list still decides the island flash.
 
